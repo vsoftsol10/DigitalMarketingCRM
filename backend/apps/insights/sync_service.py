@@ -4,13 +4,15 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 import uuid
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
 from datetime import date, timedelta
 
 from django.conf import settings
-from django.db import connection, models, transaction
+from django.db import IntegrityError, connection, models, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -56,8 +58,27 @@ from .providers import (
     FACEBOOK_CONTENT_PERMISSION,
     FACEBOOK_INSIGHTS_PERMISSION,
 )
+from .sync_performance import (
+    current_sync_scope,
+    emit_sync_event,
+    emit_sync_lifecycle_event,
+    is_sync_performance_enabled,
+    measured_atomic,
+    record_sync_measurement,
+    set_startup_sync_state_id,
+    startup_phase,
+    sync_measurements,
+)
+from .request_concurrency import (
+    InsightsPermitLeaseGroup,
+    InsightsRequestCancelled,
+    InsightsRequestCoordinatorError,
+    configured_limits,
+    insights_request_permit,
+)
 
 CONTENT_INSIGHTS_BATCH_SIZE = 5
+INSTAGRAM_CONTENT_INSIGHTS_BATCH_SIZE = 10
 FACEBOOK_POST_INSIGHT_METRICS = (
     ("reach", "post_total_media_view_unique", "Reach", "number", "unique_media_viewers"),
     ("views", "post_media_view", "Views", "number", ""),
@@ -94,6 +115,13 @@ MEDIA_INSIGHT_SPECS = (
 )
 AUTOMATIC_CONTENT_CONTINUATIONS_KEY = "automatic_continuations"
 logger = logging.getLogger(__name__)
+
+
+def _content_insights_batch_size(platform):
+    """Keep Instagram's batch tuning isolated from Facebook content sync."""
+    if platform == SocialPlatform.INSTAGRAM:
+        return INSTAGRAM_CONTENT_INSIGHTS_BATCH_SIZE
+    return CONTENT_INSIGHTS_BATCH_SIZE
 
 _META_ERROR_MESSAGE_MAX_LENGTH = 300
 _META_ERROR_SECRET_ASSIGNMENT = re.compile(
@@ -163,11 +191,18 @@ class _InsightsSqlTimingCollector:
         if first_word == "SAVEPOINT":
             return "savepoint_create"
         if first_word == "SELECT":
+            is_locking_select = "FOR UPDATE" in statement
+            if cls._table_in_sql(sql, InsightsSyncState):
+                return "select_for_update_sync_state" if is_locking_select else "select_sync_state"
+            if cls._table_in_sql(sql, InsightsSyncWork):
+                return "select_for_update_sync_work" if is_locking_select else "select_sync_work"
             if cls._table_in_sql(sql, InsightsMediaSnapshot):
-                return "select_for_update_media"
+                return "select_for_update_media" if is_locking_select else "select_media"
             if cls._table_in_sql(sql, InsightsContentSnapshotItem):
-                return "select_for_update_content"
+                return "select_for_update_content" if is_locking_select else "select_content"
         if first_word == "UPDATE":
+            if cls._table_in_sql(sql, InsightsSyncWork):
+                return "update_sync_work"
             if cls._table_in_sql(sql, InsightsMediaSnapshot):
                 return "update_media"
             if cls._table_in_sql(sql, InsightsContentSnapshotItem):
@@ -175,6 +210,8 @@ class _InsightsSqlTimingCollector:
             if cls._table_in_sql(sql, InsightsSyncState):
                 return "checkpoint_update"
         if first_word == "INSERT":
+            if cls._table_in_sql(sql, InsightsMediaSnapshot):
+                return "insert_media"
             if cls._table_in_sql(sql, InsightsContentSnapshotItem):
                 return "insert_content"
         return "other_safe_sql"
@@ -215,8 +252,38 @@ class _InsightsSqlTimingCollector:
             for item in self._sql.get(phase, {}).values()
         )
 
+    def sql_operation_seconds(self, phase, operation):
+        return self._sql.get(phase, {}).get(operation, {}).get("total_seconds", 0.0)
+
+    def sql_operation_count(self, phase, operation):
+        return self._sql.get(phase, {}).get(operation, {}).get("count", 0)
+
+    def query_count(self):
+        return sum(
+            item["count"]
+            for operations in self._sql.values()
+            for item in operations.values()
+        )
+
+    def total_sql_seconds(self):
+        return sum(
+            item["total_seconds"]
+            for operations in self._sql.values()
+            for item in operations.values()
+        )
+
+    def measurement_total_seconds(self, name):
+        return sum(
+            item["total_seconds"]
+            for measurements in self._measurements.values()
+            for measurement_name, item in measurements.items()
+            if measurement_name == name
+        )
+
     def snapshot(self):
         return {
+            "query_count": self.query_count(),
+            "total_sql_seconds": self.total_sql_seconds(),
             "measurements": self._measurements,
             "sql": self._sql,
         }
@@ -339,16 +406,17 @@ def _duration_slot_days(*, account, since, until):
     return duration_days if duration_days in supported else None
 
 
-def request_insights_sync(*, social_account_id, since, until):
+def request_insights_sync(*, social_account_id, since, until, request_received_at=None):
     """Create one attempt per explicit refresh and dispatch its stage work."""
     since_date, until_date = _parse_range(since, until)
 
-    with transaction.atomic():
-        account = (
-            SocialAccount.objects.select_for_update()
-            .filter(id=social_account_id, is_deleted=False)
-            .first()
-        )
+    with measured_atomic("request_insights_sync_transaction", stage="request"):
+        with startup_phase("service_account_lock", stage="request"):
+            account = (
+                SocialAccount.objects.select_for_update()
+                .filter(id=social_account_id, is_deleted=False)
+                .first()
+            )
         if account is None:
             return {"status": "not_found", "sync_state_id": None}
 
@@ -359,35 +427,48 @@ def request_insights_sync(*, social_account_id, since, until):
         )
         slot = None
         if slot_days is not None:
-            slot, _ = InsightsSnapshotSlot.objects.get_or_create(
-                social_account=account,
-                duration_days=slot_days,
-                is_deleted=False,
-            )
-            slot = InsightsSnapshotSlot.objects.select_for_update().get(id=slot.id)
+            with startup_phase("snapshot_slot_get_or_create", stage="request"):
+                slot, _ = InsightsSnapshotSlot.objects.get_or_create(
+                    social_account=account,
+                    duration_days=slot_days,
+                    is_deleted=False,
+                )
+            with startup_phase("snapshot_slot_lock", stage="request"):
+                slot = InsightsSnapshotSlot.objects.select_for_update().get(id=slot.id)
             active_state = None
             if slot.active_sync_state_id:
-                active_state = InsightsSyncState.objects.select_for_update().filter(
-                    id=slot.active_sync_state_id,
-                    is_deleted=False,
-                    status__in=ACTIVE_SYNC_STATUSES,
-                ).first()
+                with startup_phase("snapshot_slot_active_state_lookup", stage="request"):
+                    active_state = InsightsSyncState.objects.select_for_update().filter(
+                        id=slot.active_sync_state_id,
+                        is_deleted=False,
+                        status__in=ACTIVE_SYNC_STATUSES,
+                    ).first()
             if active_state is None:
                 # Adopt an in-flight pre-slot attempt before allowing another
                 # refresh for this duration.
-                active_states = InsightsSyncState.objects.select_for_update().filter(
-                    social_account=account,
-                    is_deleted=False,
-                    status__in=ACTIVE_SYNC_STATUSES,
-                ).order_by("-requested_at", "-id")
-                active_state = next((
-                    candidate for candidate in active_states
-                    if (candidate.until - candidate.since).days + 1 == slot_days
-                ), None)
+                with startup_phase("snapshot_slot_active_sync_lookup", stage="request"):
+                    active_states = InsightsSyncState.objects.select_for_update().filter(
+                        social_account=account,
+                        is_deleted=False,
+                        status__in=ACTIVE_SYNC_STATUSES,
+                    ).order_by("-requested_at", "-id")
+                    active_state = next((
+                        candidate for candidate in active_states
+                        if (candidate.until - candidate.since).days + 1 == slot_days
+                    ), None)
                 if active_state is not None:
                     slot.active_sync_state = active_state
-                    slot.save(update_fields=("active_sync_state", "updated_at"))
+                    with startup_phase("snapshot_slot_update", stage="request"):
+                        slot.save(update_fields=("active_sync_state", "updated_at"))
             if active_state is not None:
+                set_startup_sync_state_id(active_state.id)
+                emit_sync_event(
+                    "INSIGHTS_SYNC_REQUESTED",
+                    sync_state_id=active_state.id,
+                    requested_at=timezone.now().isoformat(),
+                    request_received_at=request_received_at,
+                    already_active=True,
+                )
                 return {
                     "status": active_state.status,
                     "sync_state_id": str(active_state.id),
@@ -395,34 +476,48 @@ def request_insights_sync(*, social_account_id, since, until):
                 }
             if slot.active_sync_state_id:
                 slot.active_sync_state = None
-                slot.save(update_fields=("active_sync_state", "updated_at"))
+                with startup_phase("snapshot_slot_clear", stage="request"):
+                    slot.save(update_fields=("active_sync_state", "updated_at"))
 
         # The account lock serializes attempts even when the requested range
         # is not one of the supported duration slots.
-        active_state = InsightsSyncState.objects.select_for_update().filter(
-            social_account=account,
-            since=since_date,
-            until=until_date,
-            is_deleted=False,
-            status__in=ACTIVE_SYNC_STATUSES,
-        ).order_by("-requested_at", "-id").first()
+        with startup_phase("active_sync_state_lookup", stage="request"):
+            active_state = InsightsSyncState.objects.select_for_update().filter(
+                social_account=account,
+                since=since_date,
+                until=until_date,
+                is_deleted=False,
+                status__in=ACTIVE_SYNC_STATUSES,
+            ).order_by("-requested_at", "-id").first()
         if active_state is not None:
+            set_startup_sync_state_id(active_state.id)
+            emit_sync_event(
+                "INSIGHTS_SYNC_REQUESTED",
+                sync_state_id=active_state.id,
+                requested_at=timezone.now().isoformat(),
+                request_received_at=request_received_at,
+                already_active=True,
+            )
             return {
                 "status": active_state.status,
                 "sync_state_id": str(active_state.id),
                 "already_active": True,
             }
 
-        state = InsightsSyncState.objects.create(
-            social_account=account,
-            since=since_date,
-            until=until_date,
-            api_version=_api_version_for_platform(account.platform),
-        )
-        _create_stage_work(state)
+        with startup_phase("sync_state_creation", stage="request"):
+            state = InsightsSyncState.objects.create(
+                social_account=account,
+                since=since_date,
+                until=until_date,
+                api_version=_api_version_for_platform(account.platform),
+            )
+        set_startup_sync_state_id(state.id)
+        with startup_phase("durable_work_creation", stage="request", sync_state_id=state.id):
+            _create_stage_work(state)
         if slot is not None:
             slot.active_sync_state = state
-            slot.save(update_fields=("active_sync_state", "updated_at"))
+            with startup_phase("snapshot_slot_activate", stage="request", sync_state_id=state.id):
+                slot.save(update_fields=("active_sync_state", "updated_at"))
 
         if not _account_is_syncable(account):
             state.status = InsightsSyncStatus.FAILED
@@ -456,16 +551,12 @@ def request_insights_sync(*, social_account_id, since, until):
             }
 
         state_id = str(state.id)
-        account_id = str(account.id)
-        since_value = since_date.isoformat()
-        until_value = until_date.isoformat()
 
         transaction.on_commit(
-            lambda: _dispatch_sync_tasks(
+            lambda: _dispatch_requested_sync(
                 state_id=state_id,
-                account_id=account_id,
-                since=since_value,
-                until=until_value,
+                requested_at=state.requested_at.isoformat(),
+                request_received_at=request_received_at,
             )
         )
 
@@ -502,13 +593,32 @@ def _clear_work_claim(work):
     work.lease_expires_at = None
 
 
-def _reserve_work_for_publish(work_id, *, allow_expired=False):
-    ref = InsightsSyncWork.objects.filter(id=work_id).values("sync_state_id").first()
-    if ref is None:
-        return None
-    with transaction.atomic():
+def _reserve_work_for_publish(
+    work_id, *, allow_expired=False, stage="dispatcher", sync_state_id=None,
+):
+    if sync_state_id is None:
+        with startup_phase(
+            "reservation_work_reference_lookup",
+            stage=stage,
+        ):
+            ref = InsightsSyncWork.objects.filter(id=work_id).values("sync_state_id").first()
+        if ref is None:
+            return None
+        sync_state_id = ref["sync_state_id"]
+    else:
+        try:
+            sync_state_id = (
+                sync_state_id
+                if isinstance(sync_state_id, uuid.UUID)
+                else uuid.UUID(str(sync_state_id))
+            )
+        except (AttributeError, TypeError, ValueError):
+            return None
+    with measured_atomic(
+        "reservation_transaction", stage=stage, sync_state_id=sync_state_id,
+    ):
         state = InsightsSyncState.objects.select_for_update().filter(
-            id=ref["sync_state_id"], is_deleted=False,
+            id=sync_state_id, is_deleted=False,
         ).first()
         if state is None or state.status in TERMINAL_SYNC_STATUSES:
             return None
@@ -534,22 +644,57 @@ def _reserve_work_for_publish(work_id, *, allow_expired=False):
         work.status = InsightsSyncWorkStatus.PUBLISHING
         work.dispatch_attempt += 1
         work.next_attempt_at = None
-        work.dispatch_expires_at = now + timedelta(seconds=INSIGHTS_WORK_DISPATCH_TIMEOUT_SECONDS)
+        dispatch_expires_at = now + timedelta(seconds=INSIGHTS_WORK_DISPATCH_TIMEOUT_SECONDS)
+        work.dispatch_expires_at = dispatch_expires_at
         work.celery_task_id = ""
         work.save(update_fields=(
             "status", "dispatch_attempt", "next_attempt_at", "dispatch_expires_at",
             "celery_task_id", "updated_at",
         ))
-        return str(work.id), work.generation, work.stage
+        reservation = {
+            "work_id": str(work.id),
+            "generation": work.generation,
+            "stage": work.stage,
+            "dispatch_attempt": work.dispatch_attempt,
+            "reservation_timestamp": now.isoformat(),
+            "dispatch_expiry_timestamp": dispatch_expires_at.isoformat(),
+        }
+
+    emit_sync_lifecycle_event(
+        "INSIGHTS_WORK_RESERVED_FOR_PUBLISH",
+        sync_state_id=sync_state_id,
+        **reservation,
+    )
+    return reservation
 
 
-def _record_publish_result(*, work_id, generation, published=False, task_id="", error_code="dispatch_failed"):
-    ref = InsightsSyncWork.objects.filter(id=work_id).values("sync_state_id").first()
-    if ref is None:
-        return
-    with transaction.atomic():
+def _record_publish_result(
+    *, work_id, generation, published=False, task_id="", error_code="dispatch_failed",
+    stage="dispatcher", sync_state_id=None,
+):
+    if sync_state_id is None:
+        with startup_phase(
+            "publish_result_work_reference_lookup",
+            stage=stage,
+        ):
+            ref = InsightsSyncWork.objects.filter(id=work_id).values("sync_state_id").first()
+        if ref is None:
+            return
+        sync_state_id = ref["sync_state_id"]
+    else:
+        try:
+            sync_state_id = (
+                sync_state_id
+                if isinstance(sync_state_id, uuid.UUID)
+                else uuid.UUID(str(sync_state_id))
+            )
+        except (AttributeError, TypeError, ValueError):
+            return
+    with measured_atomic(
+        "publish_result_transaction", stage=stage, sync_state_id=sync_state_id,
+    ):
         state = InsightsSyncState.objects.select_for_update().filter(
-            id=ref["sync_state_id"], is_deleted=False,
+            id=sync_state_id, is_deleted=False,
         ).first()
         if state is None:
             return
@@ -577,13 +722,24 @@ def _record_publish_result(*, work_id, generation, published=False, task_id="", 
 
 
 def dispatch_stage_work(work_id, *, allow_expired=False):
-    work_ref = InsightsSyncWork.objects.select_related("sync_state__social_account").filter(id=work_id).first()
+    with startup_phase("dispatch_work_reference_lookup", stage="dispatcher"):
+        work_ref = InsightsSyncWork.objects.select_related("sync_state__social_account").filter(id=work_id).first()
     if work_ref is None:
         return False
-    reservation = _reserve_work_for_publish(work_id, allow_expired=allow_expired)
+    stage_name = str(work_ref.stage)
+    sync_state_id = str(work_ref.sync_state_id)
+    reservation = _reserve_work_for_publish(
+        work_id,
+        allow_expired=allow_expired,
+        stage=stage_name,
+        sync_state_id=sync_state_id,
+    )
     if reservation is None:
         return False
-    work_id, generation, stage = reservation
+    work_id = reservation["work_id"]
+    generation = reservation["generation"]
+    stage = reservation["stage"]
+    dispatch_attempt = reservation["dispatch_attempt"]
     from .tasks import sync_account_insights_task, sync_instagram_content_batch_task
 
     task = (
@@ -591,28 +747,122 @@ def dispatch_stage_work(work_id, *, allow_expired=False):
         if stage == InsightsSyncWorkStage.ACCOUNT
         else sync_instagram_content_batch_task
     )
+    stage_name = str(stage)
+    batch_number = (
+        (
+            int(work_ref.sync_state.items_processed or 0)
+            // _content_insights_batch_size(work_ref.sync_state.social_account.platform)
+        ) + 1
+        if stage == InsightsSyncWorkStage.CONTENT
+        else None
+    )
+    handoff_count = max(0, dispatch_attempt - 1)
+    dispatch_started = time.perf_counter()
+    task_id = str(uuid.uuid4())
+    publish_started_at = timezone.now().isoformat()
+    emit_sync_lifecycle_event(
+        "INSIGHTS_WORK_PUBLISH_ATTEMPT_STARTED",
+        sync_state_id=work_ref.sync_state_id,
+        work_id=work_id,
+        stage=stage_name,
+        generation=generation,
+        dispatch_attempt=dispatch_attempt,
+        task_id=task_id,
+        publish_started_at=publish_started_at,
+    )
     try:
-        result = task.apply_async(kwargs={"work_id": work_id, "generation": generation})
-    except Exception:
+        with startup_phase(
+            "celery_apply_async", stage=stage_name, sync_state_id=work_ref.sync_state_id,
+        ):
+            result = task.apply_async(kwargs={
+                "work_id": work_id,
+                "generation": generation,
+                "sync_state_id": str(work_ref.sync_state_id),
+                "stage": stage_name,
+                "dispatched_at": publish_started_at,
+                "dispatch_attempt": dispatch_attempt,
+                "batch_number": batch_number,
+                "handoff_count": handoff_count,
+            }, task_id=task_id)
+    except Exception as exc:
+        publish_completed_at = timezone.now().isoformat()
+        emit_sync_lifecycle_event(
+            "INSIGHTS_WORK_PUBLISH_ATTEMPT_COMPLETED",
+            sync_state_id=work_ref.sync_state_id,
+            work_id=work_id,
+            stage=stage_name,
+            generation=generation,
+            dispatch_attempt=dispatch_attempt,
+            task_id=task_id,
+            publish_started_at=publish_started_at,
+            publish_completed_at=publish_completed_at,
+            publish_duration_ms=round((time.perf_counter() - dispatch_started) * 1000, 3),
+            publish_outcome="failure",
+            exception_category=type(exc).__name__,
+        )
         _record_publish_result(
             work_id=work_id,
             generation=generation,
             error_code="broker_publish_failed",
+            stage=stage_name,
+            sync_state_id=work_ref.sync_state_id,
+        )
+        emit_sync_event(
+            "INSIGHTS_SYNC_TASK_DISPATCH_FAILED",
+            sync_state_id=work_ref.sync_state_id,
+            stage=stage_name,
+            work_id=str(work_id),
+            generation=generation,
+            dispatch_attempt=dispatch_attempt,
+            failure_category="broker_publish_failed",
         )
         return False
+    dispatch_duration = time.perf_counter() - dispatch_started
+    publish_completed_at = timezone.now().isoformat()
+    published_task_id = str(result.id or task_id)
+    emit_sync_lifecycle_event(
+        "INSIGHTS_WORK_PUBLISH_ATTEMPT_COMPLETED",
+        sync_state_id=work_ref.sync_state_id,
+        work_id=work_id,
+        stage=stage_name,
+        generation=generation,
+        dispatch_attempt=dispatch_attempt,
+        task_id=published_task_id,
+        publish_started_at=publish_started_at,
+        publish_completed_at=publish_completed_at,
+        publish_duration_ms=round(dispatch_duration * 1000, 3),
+        publish_outcome="success",
+    )
     _record_publish_result(
-        work_id=work_id, generation=generation, published=True, task_id=result.id or "",
+        work_id=work_id, generation=generation, published=True, task_id=published_task_id,
+        stage=stage_name, sync_state_id=work_ref.sync_state_id,
+    )
+    emit_sync_event(
+        "INSIGHTS_SYNC_TASK_DISPATCHED",
+        sync_state_id=work_ref.sync_state_id,
+        stage=stage_name,
+        work_id=str(work_id),
+        generation=generation,
+        task_id=published_task_id,
+        dispatched_at=publish_started_at,
+        dispatch_duration_ms=round(dispatch_duration * 1000, 3),
+        dispatch_attempt=dispatch_attempt,
+        handoff_count=handoff_count,
+        batch_number=batch_number,
     )
     return True
 
 
 def dispatch_sync_state_work(sync_state_id):
-    work_ids = list(
-        InsightsSyncWork.objects.filter(
-            sync_state_id=sync_state_id,
-            status=InsightsSyncWorkStatus.PENDING,
-        ).order_by("stage").values_list("id", flat=True)
-    )
+    with startup_phase(
+        "pending_work_lookup", stage="dispatcher", sync_state_id=sync_state_id,
+    ):
+        work_ids = list(
+            InsightsSyncWork.objects.filter(
+                sync_state_id=sync_state_id,
+                status=InsightsSyncWorkStatus.PENDING,
+            ).order_by("stage").values_list("id", flat=True)
+        )
     for work_id in work_ids:
         dispatch_stage_work(work_id)
 
@@ -620,6 +870,29 @@ def dispatch_sync_state_work(sync_state_id):
 def _dispatch_sync_tasks(*, state_id, account_id=None, since=None, until=None):
     """Compatibility name for the now durable stage-work dispatcher."""
     return dispatch_sync_state_work(state_id)
+
+
+def _dispatch_requested_sync(*, state_id, requested_at, request_received_at=None):
+    started = time.perf_counter()
+    with startup_phase(
+        "on_commit_dispatch_callback", stage="dispatcher", sync_state_id=state_id,
+    ):
+        try:
+            emit_sync_event(
+                "INSIGHTS_SYNC_REQUESTED",
+                sync_state_id=state_id,
+                requested_at=requested_at,
+                request_received_at=request_received_at,
+                stage="dispatcher",
+            )
+            return _dispatch_sync_tasks(state_id=state_id)
+        finally:
+            emit_sync_event(
+                "INSIGHTS_SYNC_DISPATCH_CALLBACK_COMPLETED",
+                sync_state_id=state_id,
+                stage="dispatcher",
+                callback_duration_ms=round((time.perf_counter() - started) * 1000, 3),
+            )
 
 
 def reconcile_insights_sync_work():
@@ -646,6 +919,7 @@ def reconcile_insights_sync_work():
         ref = InsightsSyncWork.objects.filter(id=work_id).values("sync_state_id").first()
         if ref is None:
             continue
+        reconciliation = None
         with transaction.atomic():
             state = InsightsSyncState.objects.select_for_update().filter(
                 id=ref["sync_state_id"], is_deleted=False,
@@ -661,6 +935,14 @@ def reconcile_insights_sync_work():
             }:
                 continue
             now = timezone.now()
+            previous_status = str(work.status)
+            previous_task_id = work.celery_task_id or None
+            previous_dispatch_timestamp = (
+                (work.dispatch_expires_at - timedelta(seconds=INSIGHTS_WORK_DISPATCH_TIMEOUT_SECONDS)).isoformat()
+                if work.dispatch_expires_at
+                else None
+            )
+            previous_work_updated_at = work.updated_at.isoformat() if work.updated_at else None
             if work.status == InsightsSyncWorkStatus.CLAIMED:
                 if not work.lease_expires_at or work.lease_expires_at + timedelta(
                     seconds=INSIGHTS_WORK_RECOVERY_MARGIN_SECONDS
@@ -673,6 +955,7 @@ def reconcile_insights_sync_work():
                 work.celery_task_id = ""
                 work.next_attempt_at = now
                 work.save()
+                recovery_reason = "claim_lease_expired"
             elif work.status in {
                 InsightsSyncWorkStatus.PUBLISHING,
                 InsightsSyncWorkStatus.DISPATCHED,
@@ -683,14 +966,44 @@ def reconcile_insights_sync_work():
                 work.next_attempt_at = now
                 work.dispatch_expires_at = None
                 work.save()
+                recovery_reason = "dispatch_expired"
             elif work.status == InsightsSyncWorkStatus.PENDING:
                 if work.next_attempt_at and work.next_attempt_at > now:
                     continue
+                recovery_reason = (
+                    "publish_retry_due" if work.last_error_code == "broker_publish_failed"
+                    else "pending_work_due"
+                )
             else:
                 continue
+            reconciliation = {
+                "work_id": str(work.id),
+                "stage": str(work.stage),
+                "generation": work.generation,
+                "dispatch_attempt": work.dispatch_attempt,
+                "recovery_attempt_number": work.dispatch_attempt + 1,
+                "recovery_reason": recovery_reason,
+                "previous_status": previous_status,
+                "previous_task_id": previous_task_id,
+                "previous_dispatch_timestamp": previous_dispatch_timestamp,
+                "previous_work_updated_at": previous_work_updated_at,
+            }
+        if reconciliation is None:
+            continue
+        emit_sync_lifecycle_event(
+            "INSIGHTS_WORK_RECONCILIATION_SELECTED",
+            sync_state_id=ref["sync_state_id"],
+            **reconciliation,
+        )
         if publish_attempts < INSIGHTS_WORK_RECONCILE_PUBLISH_LIMIT:
             publish_attempts += 1
             publish_successes += int(dispatch_stage_work(work_id) is True)
+        else:
+            emit_sync_lifecycle_event(
+                "INSIGHTS_WORK_RECONCILIATION_DEFERRED",
+                sync_state_id=ref["sync_state_id"],
+                **{**reconciliation, "recovery_reason": "publish_limit_reached"},
+            )
     return {"candidates": len(candidates), "publish_attempts": publish_attempts, "published": publish_successes}
 
 
@@ -725,16 +1038,28 @@ def _fenced_stage_transaction(
             with transaction.atomic():
                 if _timing_collector is not None:
                     _timing_collector.set_phase("fence_state_lock")
+                state_lock_started = time.perf_counter()
                 state = InsightsSyncState.objects.select_for_update().filter(
                     id=sync_state_id, is_deleted=False,
                 ).first()
+                if _timing_collector is not None:
+                    _timing_collector.record_measurement(
+                        "fence_state_lock", "wall_seconds",
+                        time.perf_counter() - state_lock_started,
+                    )
                 if state is None:
                     raise StaleInsightsWorkClaim("sync state is missing")
                 if _timing_collector is not None:
                     _timing_collector.set_phase("fence_work_lock")
+                work_lock_started = time.perf_counter()
                 work = InsightsSyncWork.objects.select_for_update().filter(
                     id=work_id, sync_state=state,
                 ).first()
+                if _timing_collector is not None:
+                    _timing_collector.record_measurement(
+                        "fence_work_lock", "wall_seconds",
+                        time.perf_counter() - work_lock_started,
+                    )
                 now = timezone.now()
                 if (
                     work is None
@@ -777,20 +1102,166 @@ def _fenced_stage_transaction(
                     pass
 
 
-def claim_stage_work(*, work_id, generation, celery_task_id=""):
-    """Atomically acquire one published work generation."""
-    ref = InsightsSyncWork.objects.filter(id=work_id).values("sync_state_id").first()
-    if ref is None:
-        return None
-    with transaction.atomic():
+@contextmanager
+def _claim_atomic(timing_collector):
+    """Time the existing claim transaction without changing its boundary."""
+    started = time.perf_counter()
+    atomic_exit_started = None
+    try:
+        with transaction.atomic():
+            try:
+                yield
+            finally:
+                atomic_exit_started = time.perf_counter()
+    finally:
+        finished = time.perf_counter()
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "claim", "claim_transaction_wall_seconds", finished - started,
+            )
+            if atomic_exit_started is not None:
+                timing_collector.record_measurement(
+                    "claim", "claim_atomic_exit_seconds", finished - atomic_exit_started,
+                )
+
+
+def claim_stage_work(
+    *, work_id, generation, celery_task_id="", sync_state_id=None, stage=None,
+):
+    """Atomically acquire one published work generation and time it when enabled."""
+    started = time.perf_counter()
+    timing_collector = (
+        _InsightsSqlTimingCollector()
+        if is_sync_performance_enabled()
+        else None
+    )
+    connection_was_open = None
+    if timing_collector is not None:
+        try:
+            connection_was_open = connection.connection is not None
+        except Exception:
+            pass
+
+    execute_wrapper = None
+    if timing_collector is not None:
+        try:
+            execute_wrapper = connection.execute_wrapper(timing_collector)
+        except Exception:
+            execute_wrapper = None
+
+    outcome = "error"
+    try:
+        if execute_wrapper is None:
+            result = _claim_stage_work_impl(
+                work_id=work_id,
+                generation=generation,
+                celery_task_id=celery_task_id,
+                sync_state_id=sync_state_id,
+                timing_collector=None,
+            )
+        else:
+            with execute_wrapper:
+                result = _claim_stage_work_impl(
+                    work_id=work_id,
+                    generation=generation,
+                    celery_task_id=celery_task_id,
+                    sync_state_id=sync_state_id,
+                    timing_collector=timing_collector,
+                )
+        outcome = "claimed" if result is not None else "not_claimed"
+        return result
+    finally:
+        if timing_collector is not None:
+            try:
+                snapshot = timing_collector.snapshot()
+                measurements = snapshot.get("measurements", {}).get("claim", {})
+                scope = current_sync_scope() or {}
+                sql_ms = round(snapshot.get("total_sql_seconds", 0.0) * 1000, 3)
+                atomic_exit_ms = round(
+                    measurements.get("claim_atomic_exit_seconds", {}).get("total_seconds", 0.0) * 1000,
+                    3,
+                )
+                emit_sync_event(
+                    "INSIGHTS_SYNC_CLAIM_TIMING",
+                    sync_state_id=sync_state_id,
+                    stage=stage or scope.get("stage"),
+                    task_id=str(celery_task_id or ""),
+                    claim_duration_ms=round((time.perf_counter() - started) * 1000, 3),
+                    transaction_duration_ms=round(
+                        measurements.get("claim_transaction_wall_seconds", {}).get("total_seconds", 0.0) * 1000,
+                        3,
+                    ),
+                    atomic_exit_duration_ms=atomic_exit_ms,
+                    commit_duration_ms=atomic_exit_ms,
+                    sql_query_count=snapshot.get("query_count"),
+                    sql_cumulative_ms=sql_ms,
+                    state_lock_query_ms=round(
+                        measurements.get("state_lock_query_seconds", {}).get("total_seconds", 0.0) * 1000,
+                        3,
+                    ),
+                    work_lock_query_ms=round(
+                        measurements.get("work_lock_query_seconds", {}).get("total_seconds", 0.0) * 1000,
+                        3,
+                    ),
+                    connection_was_open=connection_was_open,
+                    connection_acquisition_ms=None,
+                    lock_wait_ms=None,
+                    outcome=outcome,
+                )
+            except Exception:
+                # Diagnostic failures must never affect claim semantics.
+                pass
+
+
+def _claim_stage_work_impl(
+    *, work_id, generation, celery_task_id="", sync_state_id=None,
+    timing_collector=None,
+):
+    """Claim implementation; instrumentation wraps, but does not alter, writes."""
+    if sync_state_id is None:
+        if timing_collector is not None:
+            timing_collector.set_phase("claim_work_reference_lookup")
+        reference_started = time.perf_counter()
+        ref = InsightsSyncWork.objects.filter(id=work_id).values("sync_state_id").first()
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "claim", "work_reference_lookup_seconds", time.perf_counter() - reference_started,
+            )
+        if ref is None:
+            return None
+        sync_state_id = ref["sync_state_id"]
+    else:
+        try:
+            sync_state_id = (
+                sync_state_id
+                if isinstance(sync_state_id, uuid.UUID)
+                else uuid.UUID(str(sync_state_id))
+            )
+        except (AttributeError, TypeError, ValueError):
+            return None
+    with _claim_atomic(timing_collector):
+        if timing_collector is not None:
+            timing_collector.set_phase("claim_state_lock")
+        state_lock_started = time.perf_counter()
         state = InsightsSyncState.objects.select_for_update().filter(
-            id=ref["sync_state_id"], is_deleted=False,
+            id=sync_state_id, is_deleted=False,
         ).first()
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "claim", "state_lock_query_seconds", time.perf_counter() - state_lock_started,
+            )
         if state is None or state.status in TERMINAL_SYNC_STATUSES:
             return None
+        if timing_collector is not None:
+            timing_collector.set_phase("claim_work_lock")
+        work_lock_started = time.perf_counter()
         work = InsightsSyncWork.objects.select_for_update().filter(
             id=work_id, sync_state=state,
         ).first()
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "claim", "work_lock_query_seconds", time.perf_counter() - work_lock_started,
+            )
         if (
             work is None
             or work.generation != generation
@@ -811,6 +1282,8 @@ def claim_stage_work(*, work_id, generation, celery_task_id=""):
             work.save(update_fields=("status", "dispatch_expires_at", "updated_at"))
             return None
         now = timezone.now()
+        if timing_collector is not None:
+            timing_collector.set_phase("claim_work_update")
         work.status = InsightsSyncWorkStatus.CLAIMED
         work.claim_token = uuid.uuid4()
         work.claimed_at = now
@@ -827,6 +1300,8 @@ def claim_stage_work(*, work_id, generation, celery_task_id=""):
         if not state.started_at:
             state.started_at = now
         _aggregate_overall_status(state)
+        if timing_collector is not None:
+            timing_collector.set_phase("claim_state_update")
         state.save(update_fields=(stage_field, "status", "started_at", "completed_at", "updated_at"))
         return {
             "work_id": str(work.id),
@@ -834,11 +1309,12 @@ def claim_stage_work(*, work_id, generation, celery_task_id=""):
             "stage": work.stage,
             "generation": work.generation,
             "claim_token": work.claim_token,
+            "provider_retry_count": work.provider_retry_count,
         }
 
 
-def heartbeat_stage_work(claim):
-    with _fenced_stage_transaction(**claim) as (state, work):
+def heartbeat_stage_work(claim, *, _timing_collector=None):
+    with _fenced_stage_transaction(**claim, _timing_collector=_timing_collector) as (state, work):
         now = timezone.now()
         work.heartbeat_at = now
         work.lease_expires_at = now + timedelta(seconds=INSIGHTS_WORK_LEASE_SECONDS)
@@ -847,7 +1323,13 @@ def heartbeat_stage_work(claim):
 
 
 def _finish_claimed_stage(claim, *, status, state_fields, before_terminal=None):
-    with _fenced_stage_transaction(**claim) as (state, work):
+    timing_collector = _InsightsSqlTimingCollector() if is_sync_performance_enabled() else None
+    transaction_started = time.perf_counter()
+    publication_duration = 0.0
+    published_pointer = False
+    with _fenced_stage_transaction(
+        **claim, _timing_collector=timing_collector,
+    ) as (state, work):
         for name, value in state_fields.items():
             setattr(state, name, value)
         stage_field = "account_status" if work.stage == InsightsSyncWorkStage.ACCOUNT else "content_status"
@@ -869,8 +1351,99 @@ def _finish_claimed_stage(claim, *, status, state_fields, before_terminal=None):
             "status", "claim_token", "claimed_at", "heartbeat_at", "lease_expires_at",
             "next_attempt_at", "dispatch_expires_at", "updated_at",
         ))
-        _update_snapshot_slot_for_terminal_stage(state, work.stage, status)
-        return state
+        publication_started = time.perf_counter()
+        published_pointer = _update_snapshot_slot_for_terminal_stage(state, work.stage, status)
+        publication_duration = time.perf_counter() - publication_started
+
+    transaction_duration = time.perf_counter() - transaction_started
+    if before_terminal is not None:
+        snapshot = timing_collector.snapshot() if timing_collector is not None else {}
+        account_persist_seconds = sync_measurements().get(
+            "account_snapshot_persistence_seconds", 0.0,
+        )
+        emit_sync_event(
+            "INSIGHTS_SNAPSHOT_PERSISTED",
+            sync_state_id=state.id,
+            stage=claim.get("stage"),
+            snapshot_type="account_metrics",
+            persistence_duration_ms=round(transaction_duration * 1000, 3),
+            snapshot_write_duration_ms=round(account_persist_seconds * 1000, 3),
+            sql_query_count=snapshot.get("query_count"),
+            sql_cumulative_ms=round(snapshot.get("total_sql_seconds", 0.0) * 1000, 3),
+        )
+    if published_pointer:
+        emit_sync_event(
+            "INSIGHTS_SNAPSHOT_PUBLISHED",
+            sync_state_id=state.id,
+            stage=claim.get("stage"),
+            publication_duration_ms=round(publication_duration * 1000, 3),
+            published_at=timezone.now().isoformat(),
+        )
+    if state.status in TERMINAL_SYNC_STATUSES:
+        event = (
+            "INSIGHTS_SYNC_FAILED"
+            if state.status == InsightsSyncStatus.FAILED
+            else "INSIGHTS_SYNC_COMPLETED"
+        )
+        duration_ms = None
+        if state.requested_at:
+            duration_ms = round(
+                max(0.0, (timezone.now() - state.requested_at).total_seconds()) * 1000,
+                3,
+            )
+
+        def elapsed_ms(start_at, end_at):
+            if start_at is None or end_at is None:
+                return None
+            try:
+                return round(max(0.0, (end_at - start_at).total_seconds()) * 1000, 3)
+            except Exception:
+                return None
+
+        account_stage_ms = elapsed_ms(
+            state.account_started_at, state.account_completed_at,
+        )
+        # There is no persisted content-start timestamp. This interval is the
+        # durable account-complete -> content-complete span and intentionally
+        # includes content dispatch/queue wait as well as worker execution.
+        content_stage_elapsed_ms = elapsed_ms(
+            state.account_completed_at, state.content_completed_at,
+        )
+        identified_stage_ms = sum(
+            value for value in (account_stage_ms, content_stage_elapsed_ms)
+            if value is not None
+        )
+        unattributed_ms = (
+            max(0.0, duration_ms - identified_stage_ms)
+            if duration_ms is not None
+            else None
+        )
+        emit_sync_event(
+            event,
+            sync_state_id=state.id,
+            status=state.status,
+            account_status=state.account_status,
+            content_status=state.content_status,
+            completed_at=state.completed_at.isoformat() if state.completed_at else None,
+            overall_duration_ms=duration_ms,
+            account_stage_started_at=(
+                state.account_started_at.isoformat() if state.account_started_at else None
+            ),
+            account_stage_completed_at=(
+                state.account_completed_at.isoformat() if state.account_completed_at else None
+            ),
+            account_stage_duration_ms=account_stage_ms,
+            content_stage_start_reference_at=(
+                state.account_completed_at.isoformat() if state.account_completed_at else None
+            ),
+            content_stage_completed_at=(
+                state.content_completed_at.isoformat() if state.content_completed_at else None
+            ),
+            content_stage_elapsed_from_account_completion_ms=content_stage_elapsed_ms,
+            identifiable_stage_duration_ms=round(identified_stage_ms, 3),
+            unattributed_duration_ms=round(unattributed_ms, 3) if unattributed_ms is not None else None,
+        )
+    return state
 
 
 def _update_snapshot_slot_for_terminal_stage(state, stage, stage_status):
@@ -883,7 +1456,7 @@ def _update_snapshot_slot_for_terminal_stage(state, stage, stage_status):
         active_sync_state=state,
     ).first()
     if slot is None:
-        return
+        return False
 
     update_fields = []
     if stage_status == InsightsSyncStatus.COMPLETE:
@@ -898,6 +1471,13 @@ def _update_snapshot_slot_for_terminal_stage(state, stage, stage_status):
         update_fields.append("active_sync_state")
     if update_fields:
         slot.save(update_fields=(*update_fields, "updated_at"))
+    return bool(
+        stage_status == InsightsSyncStatus.COMPLETE
+        and (
+            stage == InsightsSyncWorkStage.ACCOUNT
+            or stage == InsightsSyncWorkStage.CONTENT
+        )
+    )
 
 
 def fail_claimed_stage(claim, *, status, error_code, reason):
@@ -1026,34 +1606,466 @@ def mark_account_sync_terminal(*, sync_state_id, status, error_code, reason):
     )
 
 
-class _HeartbeatInstagramClient:
-    """Call the existing provider client while renewing the DB lease at safe points."""
+class _LeaseHeartbeatCoordinator:
+    """One time-based DB heartbeat thread shared by an active request group."""
 
-    def __init__(self, client, claim):
+    def __init__(self, claim):
+        self._claim = claim
+        self._lock = threading.RLock()
+        self._active_requests = 0
+        self._stop = None
+        self._thread = None
+        self._errors = []
+        self._last_heartbeat = 0.0
+        self._heartbeat_count = 0
+        self._heartbeat_seconds = 0.0
+        self._heartbeat_sql_count = 0
+        self._heartbeat_sql_seconds = 0.0
+
+    def _renew_lease(self):
+        from django.db import close_old_connections
+
+        collector = _InsightsSqlTimingCollector()
+        started = time.monotonic()
+        succeeded = False
+        try:
+            close_old_connections()
+            heartbeat_stage_work(self._claim, _timing_collector=collector)
+            succeeded = True
+        finally:
+            close_old_connections()
+            elapsed = time.monotonic() - started
+            snapshot = collector.snapshot()
+            with self._lock:
+                self._heartbeat_count += 1
+                self._heartbeat_seconds += elapsed
+                self._heartbeat_sql_count += snapshot["query_count"]
+                self._heartbeat_sql_seconds += snapshot["total_sql_seconds"]
+                if succeeded:
+                    self._last_heartbeat = time.monotonic()
+
+    def heartbeat_stats(self):
+        with self._lock:
+            return {
+                "heartbeat_count": self._heartbeat_count,
+                "heartbeat_seconds": round(self._heartbeat_seconds, 6),
+                "heartbeat_sql_count": self._heartbeat_sql_count,
+                "heartbeat_sql_seconds": round(self._heartbeat_sql_seconds, 6),
+            }
+
+    def _heartbeat_interval(self):
+        configured_interval = max(1.0, float(INSIGHTS_WORK_HEARTBEAT_INTERVAL_SECONDS))
+        return min(
+            configured_interval,
+            max(1.0, INSIGHTS_WORK_LEASE_SECONDS / 3),
+        )
+
+    def _renew_during_group(self, stop):
+        interval = self._heartbeat_interval()
+        while not stop.wait(min(0.25, interval)):
+            with self._lock:
+                if self._active_requests <= 0:
+                    if self._thread is threading.current_thread():
+                        self._thread = None
+                        self._stop = None
+                    return
+                due = time.monotonic() - self._last_heartbeat >= interval
+            if not due:
+                continue
+            try:
+                self._renew_lease()
+            except Exception as exc:
+                with self._lock:
+                    self._errors.append(exc)
+                stop.set()
+        with self._lock:
+            if self._thread is threading.current_thread():
+                self._thread = None
+                self._stop = None
+
+    @contextmanager
+    def request(self):
+        """Track active calls and share one heartbeat loop across overlap."""
+        interval = self._heartbeat_interval()
+        with self._lock:
+            if self._errors:
+                raise self._errors[0]
+            if time.monotonic() - self._last_heartbeat >= interval:
+                try:
+                    self._renew_lease()
+                except Exception:
+                    raise
+            self._active_requests += 1
+            if self._thread is None or not self._thread.is_alive():
+                self._stop = threading.Event()
+                self._thread = threading.Thread(
+                    target=self._renew_during_group,
+                    args=(self._stop,),
+                    name="insights-lease-heartbeat",
+                    daemon=True,
+                )
+                self._thread.start()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._active_requests = max(0, self._active_requests - 1)
+                if self._errors:
+                    raise self._errors[0]
+
+
+class _HeartbeatInstagramClient:
+    """Instagram wrapper using a shared, coordinated lease heartbeat."""
+
+    def __init__(self, client, claim, *, heartbeat=None, before_send=None):
         self._client = client
         self._claim = claim
+        self._heartbeat = heartbeat or _LeaseHeartbeatCoordinator(claim)
+        self._before_send = before_send
 
-    def graph_get(self, path, *, access_token, params=None):
-        heartbeat_stage_work(self._claim)
-        try:
+    def graph_get(self, path, *, access_token, params=None, before_send=None):
+        with self._heartbeat.request():
+            before_send = before_send or self._before_send
+            if before_send is not None and not before_send():
+                raise InsightsRequestCancelled("Request group stopped before provider submission.")
             return self._client.graph_get(path, access_token=access_token, params=params)
-        finally:
-            heartbeat_stage_work(self._claim)
+
+    def heartbeat_stats(self):
+        return self._heartbeat.heartbeat_stats()
 
 
 class _HeartbeatMetaClient:
     """Use the Meta client while refreshing the durable work lease."""
 
-    def __init__(self, client, claim):
+    def __init__(self, client, claim, *, heartbeat=None, before_send=None):
         self._client = client
         self._claim = claim
+        self._heartbeat = heartbeat or _LeaseHeartbeatCoordinator(claim)
+        self._before_send = before_send
 
-    def get(self, path, *, access_token, params=None):
-        heartbeat_stage_work(self._claim)
-        try:
+    def get(self, path, *, access_token, params=None, before_send=None):
+        with self._heartbeat.request():
+            before_send = before_send or self._before_send
+            if before_send is not None and not before_send():
+                raise InsightsRequestCancelled("Request group stopped before provider submission.")
             return self._client.get(path, access_token=access_token, params=params)
-        finally:
-            heartbeat_stage_work(self._claim)
+
+
+class _InsightsRequestAdmission:
+    """Coordinate stop-submitting and the final pre-send admission check."""
+
+    def __init__(self):
+        self.stop_event = threading.Event()
+        self._lock = threading.Lock()
+
+    def stop(self):
+        with self._lock:
+            self.stop_event.set()
+
+    def admit(self):
+        with self._lock:
+            return not self.stop_event.is_set()
+
+
+def _run_bounded_insights_requests(
+    *, jobs, account, claim, provider, fetch_one, heartbeat=None,
+):
+    """Fetch a bounded ordered set while enforcing Redis global/account limits."""
+    if not jobs:
+        return [], 0
+    original_jobs = list(jobs)
+    unique_jobs = []
+    jobs_by_media_id = {}
+    for position, media_id in original_jobs:
+        if media_id not in jobs_by_media_id:
+            jobs_by_media_id[media_id] = []
+            unique_jobs.append((position, media_id))
+        jobs_by_media_id[media_id].append(position)
+    _, account_limit = configured_limits()
+    worker_count = max(1, min(account_limit, len(unique_jobs)))
+    results = {}
+    next_job = 0
+    active = {}
+    max_in_flight = 0
+    global_max_in_flight = 0
+    stop_submitting = False
+    request_started = time.monotonic()
+    request_group_started_at = timezone.now().isoformat()
+    admission = _InsightsRequestAdmission()
+    permit_group = InsightsPermitLeaseGroup(cancel_event=admission.stop_event)
+    heartbeat = heartbeat or _LeaseHeartbeatCoordinator(claim)
+
+    def run_one(position, media_id):
+        started = time.monotonic()
+        request_timing = {
+            "request_started_at": None,
+            "request_completed_at": None,
+        }
+        permit_stats = {
+            "global_in_flight": 0,
+            "account_in_flight": 0,
+        }
+        try:
+            # Keep the durable work lease alive during permit queueing as well
+            # as during the provider request itself.
+            with heartbeat.request():
+                with insights_request_permit(
+                    account.id, lease_group=permit_group,
+                    cancel_event=admission.stop_event,
+                ) as permit_stats:
+                    request_timing["request_started_at"] = timezone.now().isoformat()
+                    try:
+                        response = fetch_one(position, media_id, admission.admit)
+                    except (InstagramAPIError, MetaAPIError) as exc:
+                        _, reason = _failure_status(exc)
+                        if reason in RETRYABLE_REASONS:
+                            # Signal before releasing the permit so waiters
+                            # cannot consume the freed slot and call Meta.
+                            admission.stop()
+                        raise
+                    finally:
+                        request_timing["request_completed_at"] = timezone.now().isoformat()
+            if isinstance(response, dict) and "metrics" in response:
+                return {
+                    **request_timing,
+                    "position": position, "media_id": media_id,
+                    "duration_seconds": time.monotonic() - started,
+                    "response_status": response.get("response_status"),
+                    "pacing_wait_seconds": response.get("pacing_wait_seconds", 0.0),
+                    "http_duration_seconds": response.get("http_duration_seconds", 0.0),
+                    "parse_seconds": response.get("parse_seconds", 0.0),
+                    "permit_wait_seconds": permit_stats.get("permit_wait_seconds", 0.0),
+                    "global_in_flight": permit_stats["global_in_flight"],
+                    "account_in_flight": permit_stats["account_in_flight"],
+                    "metrics": response["metrics"], "error": None,
+                }
+            return {
+                **request_timing,
+                "position": position, "media_id": media_id,
+                "duration_seconds": time.monotonic() - started,
+                "response_status": None, "pacing_wait_seconds": 0.0,
+                "http_duration_seconds": 0.0,
+                "parse_seconds": 0.0,
+                "permit_wait_seconds": permit_stats.get("permit_wait_seconds", 0.0),
+                "global_in_flight": permit_stats.get("global_in_flight", 0),
+                "account_in_flight": permit_stats.get("account_in_flight", 0),
+                "metrics": response, "error": None,
+            }
+        except (InstagramAPIError, MetaAPIError) as exc:
+            availability, reason = _failure_status(exc)
+            diagnostic = getattr(exc, "_insights_meta_diagnostic", {})
+            return {
+                **request_timing,
+                "position": position, "media_id": media_id,
+                "duration_seconds": time.monotonic() - started,
+                "response_status": getattr(exc, "status_code", None),
+                "pacing_wait_seconds": diagnostic.get("pacing_wait_seconds", 0.0),
+                "http_duration_seconds": diagnostic.get("http_duration_seconds", time.monotonic() - started),
+                "permit_wait_seconds": permit_stats.get(
+                    "permit_wait_seconds", getattr(exc, "permit_wait_seconds", 0.0),
+                ),
+                "global_in_flight": permit_stats.get("global_in_flight", 0),
+                "account_in_flight": permit_stats.get("account_in_flight", 0),
+                "metrics": None,
+                "error": exc, "availability": availability, "reason": reason,
+            }
+        except InsightsRequestCancelled as exc:
+            return {
+                **request_timing,
+                "position": position, "media_id": media_id,
+                "duration_seconds": time.monotonic() - started,
+                "response_status": None, "pacing_wait_seconds": 0.0,
+                "http_duration_seconds": 0.0,
+                "permit_wait_seconds": getattr(exc, "permit_wait_seconds", 0.0),
+                "global_in_flight": permit_stats.get("global_in_flight", 0),
+                "account_in_flight": permit_stats.get("account_in_flight", 0),
+                "metrics": None, "error": exc,
+                "availability": "provider_error", "reason": "cancelled_before_send",
+                "cancelled_before_send": True,
+            }
+        except InsightsRequestCoordinatorError as exc:
+            # Redis coordination failures fail closed and enter the existing
+            # durable temporary-error retry path; no unbounded provider call.
+            return {
+                **request_timing,
+                "position": position, "media_id": media_id,
+                "duration_seconds": time.monotonic() - started,
+                "response_status": None,
+                "pacing_wait_seconds": 0.0,
+                "http_duration_seconds": 0.0,
+                "permit_wait_seconds": getattr(exc, "permit_wait_seconds", 0.0),
+                "global_in_flight": permit_stats.get("global_in_flight", 0),
+                "account_in_flight": permit_stats.get("account_in_flight", 0),
+                "metrics": None, "error": exc,
+                "availability": "unavailable", "reason": "provider_temporary_error",
+            }
+        except Exception as exc:
+            # Keep one request's parsing/lease-adjacent failure local to its
+            # media ID so other completed responses can still be checkpointed.
+            return {
+                **request_timing,
+                "position": position, "media_id": media_id,
+                "duration_seconds": time.monotonic() - started,
+                "response_status": None,
+                "pacing_wait_seconds": getattr(exc, "_insights_meta_diagnostic", {}).get("pacing_wait_seconds", 0.0),
+                "http_duration_seconds": getattr(exc, "_insights_meta_diagnostic", {}).get("http_duration_seconds", 0.0),
+                "permit_wait_seconds": permit_stats.get(
+                    "permit_wait_seconds", getattr(exc, "permit_wait_seconds", 0.0),
+                ),
+                "global_in_flight": permit_stats.get("global_in_flight", 0),
+                "account_in_flight": permit_stats.get("account_in_flight", 0),
+                "metrics": None, "error": exc,
+                "availability": "unavailable", "reason": "provider_temporary_error",
+            }
+
+    with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="insights-meta") as pool:
+        while next_job < len(unique_jobs) and len(active) < worker_count:
+            position, media_id = unique_jobs[next_job]
+            active[pool.submit(run_one, position, media_id)] = (position, media_id)
+            next_job += 1
+        max_in_flight = max(max_in_flight, len(active))
+        while active:
+            done, _ = wait(active, return_when=FIRST_COMPLETED)
+            rate_limited = False
+            for future in done:
+                position, media_id = active.pop(future)
+                result = future.result()
+                results[position] = result
+                global_max_in_flight = max(global_max_in_flight, result.get("global_in_flight", 0))
+                max_in_flight = max(max_in_flight, result.get("account_in_flight", 0))
+                rate_limited = rate_limited or (
+                    result.get("reason") in RETRYABLE_REASONS
+                    or result.get("cancelled_before_send")
+                )
+            if rate_limited:
+                stop_submitting = True
+            while not stop_submitting and next_job < len(unique_jobs) and len(active) < worker_count:
+                position, media_id = unique_jobs[next_job]
+                active[pool.submit(run_one, position, media_id)] = (position, media_id)
+                next_job += 1
+            max_in_flight = max(max_in_flight, len(active))
+
+    ordered_unique = [results[position] for position, _ in unique_jobs if position in results]
+    request_group_completed_at = timezone.now().isoformat()
+    succeeded_count = sum(1 for result in ordered_unique if not result.get("error"))
+    cancelled_count = sum(1 for result in ordered_unique if result.get("cancelled_before_send"))
+    not_submitted_count = max(0, len(unique_jobs) - len(ordered_unique))
+    skipped_count = cancelled_count + not_submitted_count
+    failed_count = max(0, len(ordered_unique) - succeeded_count - cancelled_count)
+    scope = current_sync_scope() or {}
+    emit_sync_event(
+        "INSIGHTS_CONTENT_METRICS_GROUP_TIMING",
+        sync_state_id=claim.get("sync_state_id"),
+        stage="content",
+        task_id=scope.get("task_id"),
+        provider=provider,
+        request_count_unique=len(unique_jobs),
+        successful_requests=succeeded_count,
+        failed_requests=failed_count,
+        skipped_requests=skipped_count,
+        cancelled_before_send_requests=cancelled_count,
+        not_submitted_requests=not_submitted_count,
+        group_started_at=request_group_started_at,
+        group_completed_at=request_group_completed_at,
+        group_duration_ms=round((time.monotonic() - request_started) * 1000, 3),
+        total_pacer_wait_ms=round(sum(
+            result.get("pacing_wait_seconds", 0.0) for result in ordered_unique
+        ) * 1000, 3),
+        total_redis_permit_wait_ms=round(sum(
+            result.get("permit_wait_seconds", 0.0) for result in ordered_unique
+        ) * 1000, 3),
+        total_provider_http_ms=round(sum(
+            result.get("http_duration_seconds", 0.0) for result in ordered_unique
+        ) * 1000, 3),
+        max_in_flight=max_in_flight,
+        request_timings=[
+            {
+                "sequence": sequence,
+                "request_started_at": result.get("request_started_at"),
+                "request_completed_at": result.get("request_completed_at"),
+                "request_wall_ms": round(result.get("duration_seconds", 0.0) * 1000, 3),
+                "provider_http_ms": round(result.get("http_duration_seconds", 0.0) * 1000, 3),
+                "pacer_wait_ms": round(result.get("pacing_wait_seconds", 0.0) * 1000, 3),
+                "redis_permit_wait_ms": round(result.get("permit_wait_seconds", 0.0) * 1000, 3),
+                "response_status": result.get("response_status"),
+                "outcome": (
+                    "skipped" if result.get("cancelled_before_send")
+                    else "failed" if result.get("error")
+                    else "success"
+                ),
+            }
+            for sequence, result in enumerate(ordered_unique, start=1)
+        ],
+    )
+    for result in ordered_unique:
+        reason = result.get("reason")
+        emit_sync_event(
+            "INSIGHTS_META_REQUEST_COMPLETED",
+            sync_state_id=claim.get("sync_state_id"),
+            stage="content",
+            provider=provider,
+            operation="media_insights",
+            media_sequence=result["position"],
+            duration_ms=round(result["duration_seconds"] * 1000, 3),
+            http_duration_ms=round(result.get("http_duration_seconds", 0.0) * 1000, 3),
+            response_status=result.get("response_status"),
+            pacing_wait_ms=round(result.get("pacing_wait_seconds", 0.0) * 1000, 3),
+            redis_permit_wait_ms=round(result.get("permit_wait_seconds", 0.0) * 1000, 3),
+            failure_category=reason,
+            retry_count=int(claim.get("provider_retry_count", 0) or 0),
+            concurrency_max_in_flight=max_in_flight,
+        )
+    logger.info(
+        "INSIGHTS_CONTENT_REQUEST_GROUP provider=%s sync_state_id=%s social_account_id=%s request_count=%s max_in_flight=%s duration_seconds=%.6f total_permit_wait_seconds=%.6f rate_limited=%s",
+        provider, claim.get("sync_state_id"), account.id, len(ordered_unique),
+        max_in_flight, time.monotonic() - request_started,
+        sum(result.get("permit_wait_seconds", 0.0) for result in ordered_unique),
+        str(any(result.get("reason") == "rate_limited" for result in ordered_unique)).lower(),
+    )
+    emit_sync_event(
+        "INSIGHTS_REQUEST_CONCURRENCY", sync_state_id=claim.get("sync_state_id"),
+        provider=provider, social_account_id=str(account.id),
+        account_max_in_flight=max_in_flight,
+        global_max_in_flight=global_max_in_flight,
+        total_permit_wait_ms=round(sum(
+            result.get("permit_wait_seconds", 0.0) for result in ordered_unique
+        ) * 1000, 3),
+    )
+    ordered = []
+    for position, media_id in original_jobs:
+        primary_position = jobs_by_media_id[media_id][0]
+        result = results.get(primary_position)
+        if result is not None:
+            ordered.append({**result, "position": position, "media_id": media_id})
+    return ordered, max_in_flight
+
+
+def _checkpoint_record_completed_offsets(checkpoint, positions):
+    """Record durable per-item completions and advance only the contiguous prefix."""
+    completed = {
+        int(value) for value in checkpoint.get("completed_offsets", [])
+        if isinstance(value, int) or str(value).isdigit()
+    }
+    completed.update(int(position) for position in positions)
+    offset = int(checkpoint.get("offset", 0))
+    while offset in completed:
+        completed.remove(offset)
+        offset += 1
+    checkpoint["offset"] = offset
+    checkpoint["completed_offsets"] = sorted(completed)
+    return checkpoint
+
+
+def _first_retryable_request_result(results):
+    """Return the earliest failed item in source order for durable retry."""
+    return next((
+        item for item in results
+        if (
+            item.get("error")
+            and not item.get("cancelled_before_send")
+            and item.get("reason") in RETRYABLE_REASONS
+        )
+    ), None)
 
 
 def _facebook_metric_unavailable(
@@ -1572,6 +2584,7 @@ def _save_account_snapshot(
     preserve_existing=False, merge_available_metrics=False,
     api_version=INSTAGRAM_GRAPH_API_VERSION,
 ):
+    persistence_started = time.perf_counter()
     snapshot_query = InsightsAccountSnapshot.objects.filter(
         social_account=account,
         since=since,
@@ -1579,6 +2592,10 @@ def _save_account_snapshot(
         is_deleted=False,
     )
     if preserve_existing and snapshot_query.exists():
+        record_sync_measurement(
+            "account_snapshot_persistence_seconds",
+            time.perf_counter() - persistence_started,
+        )
         return
     existing_snapshot = snapshot_query.filter(api_version=api_version).first()
     if existing_snapshot is not None and merge_available_metrics:
@@ -1618,6 +2635,10 @@ def _save_account_snapshot(
                 else timezone.now()
             ),
         },
+    )
+    record_sync_measurement(
+        "account_snapshot_persistence_seconds",
+        time.perf_counter() - persistence_started,
     )
 
 
@@ -1806,15 +2827,44 @@ def _upsert_content_snapshot_item(*, state, provider_media_id, metadata, metrics
     return item
 
 
-def _persist_media_page(*, state, account, page, since, until):
+def _persist_media_page(
+    *, state, account, page, since, until, timing_collector=None,
+    page_diagnostics=None,
+):
     raw_items = page.get("data", [])
     if not isinstance(raw_items, list):
         raise InstagramAPIError("Instagram returned an invalid media response.")
     eligible = []
+    prepared_by_id = {}
+    raw_seen_ids = set()
+    eligible_seen_ids = set()
+    duplicate_raw_id_count = 0
+    duplicate_eligible_id_count = 0
+    last_parseable_media_timestamp = None
     for item in raw_items:
+        normalization_started = time.perf_counter()
+        if since is not None and isinstance(item, dict):
+            timestamp = parse_datetime(str(item.get("timestamp") or item.get("created_time") or ""))
+            if timestamp is not None:
+                last_parseable_media_timestamp = timestamp
         if not isinstance(item, dict) or not item.get("id"):
+            if timing_collector is not None:
+                timing_collector.record_measurement(
+                    "page", "media_normalization_seconds",
+                    time.perf_counter() - normalization_started,
+                )
             continue
+        raw_media_id = str(item["id"])
+        if raw_media_id in raw_seen_ids:
+            duplicate_raw_id_count += 1
+        else:
+            raw_seen_ids.add(raw_media_id)
         if not _media_is_in_range(item, since=since, until=until):
+            if timing_collector is not None:
+                timing_collector.record_measurement(
+                    "page", "media_normalization_seconds",
+                    time.perf_counter() - normalization_started,
+                )
             continue
         normalized = _normalize_content_item(
             item=item,
@@ -1825,6 +2875,10 @@ def _persist_media_page(*, state, account, page, since, until):
             permission=INSTAGRAM_INSIGHTS_PERMISSION,
         )
         media_id = normalized["content_id"]
+        if media_id in eligible_seen_ids:
+            duplicate_eligible_id_count += 1
+        else:
+            eligible_seen_ids.add(media_id)
         eligible.append(media_id)
         published_at = _safe_published_at(normalized.get("published_at"))
         metadata = {
@@ -1833,42 +2887,226 @@ def _persist_media_page(*, state, account, page, since, until):
             "permalink": normalized["permalink"],
             "published_at": published_at,
         }
-        _upsert_content_snapshot_item(
-            state=state,
-            provider_media_id=media_id,
-            metadata=metadata,
-            metrics=normalized["metrics"],
-        )
-        media, created = InsightsMediaSnapshot.objects.get_or_create(
-            social_account=account,
-            provider_media_id=media_id,
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "page", "media_normalization_seconds",
+                time.perf_counter() - normalization_started,
+            )
+        prepared = prepared_by_id.get(media_id)
+        if prepared is None:
+            prepared_by_id[media_id] = {
+                "metadata": metadata,
+                # get_or_create keeps the first row's metrics on duplicate IDs.
+                "initial_metrics": normalized["metrics"],
+            }
+        else:
+            # Sequential upserts leave the final duplicate's metadata in both
+            # snapshot tables, while retaining the first create's metrics.
+            prepared["metadata"] = metadata
+
+    provider_media_ids = list(prepared_by_id)
+    content_metadata_fields = (
+        "media_type", "caption", "permalink", "published_at", "api_version",
+    )
+    media_metadata_fields = (
+        "media_type", "caption", "permalink", "published_at", "api_version",
+    )
+
+    if timing_collector is not None:
+        timing_collector.set_phase("content_snapshot_persistence")
+    content_persist_started = time.perf_counter()
+    content_by_id = {
+        item.provider_media_id: item
+        for item in InsightsContentSnapshotItem.objects.filter(
+            sync_state=state,
+            provider_media_id__in=provider_media_ids,
             is_deleted=False,
-            defaults={
-                "media_type": normalized["media_type"],
-                "caption": normalized["caption"],
-                "permalink": normalized["permalink"],
-                "published_at": published_at,
-                "api_version": INSTAGRAM_GRAPH_API_VERSION,
-                "metrics": normalized["metrics"],
-                "fetched_at": None,
-            },
         )
-        if not created:
-            media.media_type = normalized["media_type"]
-            media.caption = normalized["caption"]
-            media.permalink = normalized["permalink"]
-            media.published_at = published_at
+    }
+    missing_content_ids = [
+        media_id for media_id in provider_media_ids
+        if media_id not in content_by_id
+    ]
+    if missing_content_ids:
+        bulk_create_started = time.perf_counter()
+        InsightsContentSnapshotItem.objects.bulk_create(
+            [
+                InsightsContentSnapshotItem(
+                    sync_state=state,
+                    provider_media_id=media_id,
+                    **prepared_by_id[media_id]["metadata"],
+                    api_version=state.api_version,
+                    metrics=prepared_by_id[media_id]["initial_metrics"] or {},
+                    fetched_at=None,
+                )
+                for media_id in missing_content_ids
+            ],
+            ignore_conflicts=True,
+        )
+        bulk_create_elapsed = time.perf_counter() - bulk_create_started
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "page", "content_bulk_create_seconds", bulk_create_elapsed,
+            )
+        record_sync_measurement("content_bulk_create_seconds", bulk_create_elapsed)
+        content_by_id.update({
+            item.provider_media_id: item
+            for item in InsightsContentSnapshotItem.objects.filter(
+                sync_state=state,
+                provider_media_id__in=missing_content_ids,
+                is_deleted=False,
+            )
+        })
+        if any(media_id not in content_by_id for media_id in missing_content_ids):
+            raise IntegrityError("Content snapshot page persistence did not create or find every live item.")
+
+    content_updates = []
+    content_updated_at = timezone.now()
+    for media_id, item in content_by_id.items():
+        metadata = prepared_by_id[media_id]["metadata"]
+        changed = False
+        for field in ("media_type", "caption", "permalink", "published_at"):
+            value = metadata[field]
+            if getattr(item, field) != value:
+                setattr(item, field, value)
+                changed = True
+        if item.api_version != state.api_version:
+            item.api_version = state.api_version
+            changed = True
+        if changed:
+            item.updated_at = content_updated_at
+            content_updates.append(item)
+    if content_updates:
+        bulk_update_started = time.perf_counter()
+        updated_count = InsightsContentSnapshotItem.objects.bulk_update(
+            content_updates,
+            (*content_metadata_fields, "updated_at"),
+        )
+        bulk_update_elapsed = time.perf_counter() - bulk_update_started
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "page", "content_bulk_update_seconds", bulk_update_elapsed,
+            )
+        record_sync_measurement("content_bulk_update_seconds", bulk_update_elapsed)
+        if updated_count != len(content_updates):
+            raise IntegrityError("Content snapshot page persistence updated an unexpected number of rows.")
+    if timing_collector is not None:
+        timing_collector.record_measurement(
+            "page", "content_snapshot_persistence_seconds",
+            time.perf_counter() - content_persist_started,
+        )
+
+    if timing_collector is not None:
+        timing_collector.set_phase("media_snapshot_persistence")
+    media_persist_started = time.perf_counter()
+    media_by_id = {
+        item.provider_media_id: item
+        for item in InsightsMediaSnapshot.objects.filter(
+            social_account=account,
+            provider_media_id__in=provider_media_ids,
+            is_deleted=False,
+        )
+    }
+    missing_media_ids = [
+        media_id for media_id in provider_media_ids
+        if media_id not in media_by_id
+    ]
+    if missing_media_ids:
+        bulk_create_started = time.perf_counter()
+        InsightsMediaSnapshot.objects.bulk_create(
+            [
+                InsightsMediaSnapshot(
+                    social_account=account,
+                    provider_media_id=media_id,
+                    **prepared_by_id[media_id]["metadata"],
+                    api_version=INSTAGRAM_GRAPH_API_VERSION,
+                    metrics=prepared_by_id[media_id]["initial_metrics"],
+                    fetched_at=None,
+                )
+                for media_id in missing_media_ids
+            ],
+            ignore_conflicts=True,
+        )
+        bulk_create_elapsed = time.perf_counter() - bulk_create_started
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "page", "media_bulk_create_seconds", bulk_create_elapsed,
+            )
+        record_sync_measurement("media_bulk_create_seconds", bulk_create_elapsed)
+        media_by_id.update({
+            item.provider_media_id: item
+            for item in InsightsMediaSnapshot.objects.filter(
+                social_account=account,
+                provider_media_id__in=missing_media_ids,
+                is_deleted=False,
+            )
+        })
+        if any(media_id not in media_by_id for media_id in missing_media_ids):
+            raise IntegrityError("Media snapshot page persistence did not create or find every live item.")
+
+    media_updates = []
+    media_updated_at = timezone.now()
+    for media_id, media in media_by_id.items():
+        metadata = prepared_by_id[media_id]["metadata"]
+        changed = False
+        for field in ("media_type", "caption", "permalink", "published_at"):
+            value = metadata[field]
+            if getattr(media, field) != value:
+                setattr(media, field, value)
+                changed = True
+        if media.api_version != INSTAGRAM_GRAPH_API_VERSION:
             media.api_version = INSTAGRAM_GRAPH_API_VERSION
-            # Keep the last actual metric response until fresh metrics arrive.
-            media.save(update_fields=(
-                "media_type", "caption", "permalink", "published_at",
-                "api_version", "updated_at",
-            ))
+            changed = True
+        if changed:
+            media.updated_at = media_updated_at
+            media_updates.append(media)
+    if media_updates:
+        # Existing metrics and fetched_at are intentionally untouched here.
+        bulk_update_started = time.perf_counter()
+        updated_count = InsightsMediaSnapshot.objects.bulk_update(
+            media_updates,
+            (*media_metadata_fields, "updated_at"),
+        )
+        bulk_update_elapsed = time.perf_counter() - bulk_update_started
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "page", "media_bulk_update_seconds", bulk_update_elapsed,
+            )
+        record_sync_measurement("media_bulk_update_seconds", bulk_update_elapsed)
+        if updated_count != len(media_updates):
+            raise IntegrityError("Media snapshot page persistence updated an unexpected number of rows.")
+    if timing_collector is not None:
+        timing_collector.record_measurement(
+            "page", "media_snapshot_persistence_seconds",
+            time.perf_counter() - media_persist_started,
+        )
 
     paging = page.get("paging") if isinstance(page.get("paging"), dict) else {}
     cursors = paging.get("cursors") if isinstance(paging.get("cursors"), dict) else {}
-    next_cursor = str(cursors.get("after") or "") if paging.get("next") else ""
-    return eligible, next_cursor, bool(paging.get("next"))
+    has_more = bool(paging.get("next"))
+    if (
+        since is not None
+        and last_parseable_media_timestamp is not None
+        and last_parseable_media_timestamp.date() < since
+    ):
+        # Instagram is newest-first; the last parseable item proves the remaining stream is older.
+        next_cursor = ""
+        has_more = False
+    else:
+        next_cursor = str(cursors.get("after") or "") if has_more else ""
+    if page_diagnostics is not None:
+        try:
+            page_diagnostics.update({
+                "raw_item_count": len(raw_items),
+                "eligible_item_count": len(eligible),
+                "unique_eligible_item_count": len(prepared_by_id),
+                "duplicate_raw_id_count": duplicate_raw_id_count,
+                "duplicate_eligible_id_count": duplicate_eligible_id_count,
+                "has_next": has_more,
+            })
+        except Exception:
+            pass
+    return eligible, next_cursor, has_more
 
 
 def _metric_error_values(error):
@@ -1984,6 +3222,156 @@ def _store_media_metrics(*, account, media_id, metrics, preserve_available=False
         return bool(updates or (sync_state is not None and item_updates))
 
 
+def _store_media_metrics_batch(*, account, results, sync_state, timing_collector=None):
+    """Merge one bounded group of media results with batched row locks and writes."""
+    ordered_results = []
+    unique_ids = []
+    seen_ids = set()
+    for result in results:
+        media_id = str(result["media_id"])
+        normalized = {**result, "media_id": media_id}
+        ordered_results.append(normalized)
+        if media_id not in seen_ids:
+            unique_ids.append(media_id)
+            seen_ids.add(media_id)
+
+    if not ordered_results:
+        return 0
+
+    with transaction.atomic(savepoint=False):
+        media_select_started = time.perf_counter()
+        if timing_collector is not None:
+            timing_collector.set_phase("metrics_media_snapshot_select")
+        media_rows = list(InsightsMediaSnapshot.objects.select_for_update().filter(
+            social_account=account,
+            provider_media_id__in=unique_ids,
+            is_deleted=False,
+        ))
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "metrics_media_snapshot_select", "wall_seconds",
+                time.perf_counter() - media_select_started,
+            )
+        media_by_id = {row.provider_media_id: row for row in media_rows}
+        if set(media_by_id) != set(unique_ids):
+            missing = sorted(set(unique_ids) - set(media_by_id))
+            raise InsightsMediaSnapshot.DoesNotExist(
+                f"Media snapshots missing for {len(missing)} provider IDs."
+            )
+
+        content_select_started = time.perf_counter()
+        if timing_collector is not None:
+            timing_collector.set_phase("metrics_content_snapshot_select")
+        content_rows = list(InsightsContentSnapshotItem.objects.select_for_update().filter(
+            sync_state=sync_state,
+            provider_media_id__in=unique_ids,
+            is_deleted=False,
+        ))
+        if timing_collector is not None:
+            timing_collector.record_measurement(
+                "metrics_content_snapshot_select", "wall_seconds",
+                time.perf_counter() - content_select_started,
+            )
+        content_by_id = {row.provider_media_id: row for row in content_rows}
+        missing_content_ids = [media_id for media_id in unique_ids if media_id not in content_by_id]
+        if missing_content_ids:
+            InsightsContentSnapshotItem.objects.bulk_create(
+                [
+                    InsightsContentSnapshotItem(
+                        sync_state=sync_state,
+                        provider_media_id=media_id,
+                        media_type=media_by_id[media_id].media_type,
+                        caption=media_by_id[media_id].caption,
+                        permalink=media_by_id[media_id].permalink,
+                        published_at=media_by_id[media_id].published_at,
+                        api_version=sync_state.api_version,
+                        metrics={},
+                    )
+                    for media_id in missing_content_ids
+                ],
+                ignore_conflicts=True,
+            )
+            content_rows = list(InsightsContentSnapshotItem.objects.select_for_update().filter(
+                sync_state=sync_state,
+                provider_media_id__in=unique_ids,
+                is_deleted=False,
+            ))
+            content_by_id = {row.provider_media_id: row for row in content_rows}
+            if set(content_by_id) != set(unique_ids):
+                missing = sorted(set(unique_ids) - set(content_by_id))
+                raise IntegrityError(
+                    f"Content snapshot rows missing after conflict-safe insert: {len(missing)}."
+                )
+
+        now = timezone.now()
+        changed_media = set()
+        changed_content = set()
+        for result in ordered_results:
+            media_id = result["media_id"]
+            metrics = result["metrics"]
+            preserve_available = bool(result.get("preserve_available"))
+            media = media_by_id[media_id]
+            content = content_by_id[media_id]
+            for row, changed_ids in ((media, changed_media), (content, changed_content)):
+                merged = dict(row.metrics or {})
+                updates = metrics
+                if preserve_available:
+                    updates = {
+                        name: value
+                        for name, value in metrics.items()
+                        if not (
+                            isinstance(value, dict)
+                            and value.get("availability") != "available"
+                            and isinstance(merged.get(name), dict)
+                            and merged[name].get("availability") == "available"
+                        )
+                    }
+                if updates:
+                    merged.update(updates)
+                    row.metrics = merged
+                    row.fetched_at = now
+                    row.updated_at = now
+                    changed_ids.add(media_id)
+
+        if changed_media:
+            media_updates = [
+                media_by_id[media_id] for media_id in unique_ids if media_id in changed_media
+            ]
+            bulk_update_started = time.perf_counter()
+            if timing_collector is not None:
+                timing_collector.set_phase("metrics_media_bulk_update")
+            updated_count = InsightsMediaSnapshot.objects.bulk_update(
+                media_updates, ("metrics", "fetched_at", "updated_at"),
+            )
+            bulk_update_elapsed = time.perf_counter() - bulk_update_started
+            if timing_collector is not None:
+                timing_collector.record_measurement(
+                    "metrics_media_bulk_update", "wall_seconds", bulk_update_elapsed,
+                )
+            record_sync_measurement("media_metrics_bulk_update_seconds", bulk_update_elapsed)
+            if updated_count != len(media_updates):
+                raise IntegrityError("Media metrics batch updated an unexpected number of rows.")
+        if changed_content:
+            content_updates = [
+                content_by_id[media_id] for media_id in unique_ids if media_id in changed_content
+            ]
+            bulk_update_started = time.perf_counter()
+            if timing_collector is not None:
+                timing_collector.set_phase("metrics_content_bulk_update")
+            updated_count = InsightsContentSnapshotItem.objects.bulk_update(
+                content_updates, ("metrics", "fetched_at", "updated_at"),
+            )
+            bulk_update_elapsed = time.perf_counter() - bulk_update_started
+            if timing_collector is not None:
+                timing_collector.record_measurement(
+                    "metrics_content_bulk_update", "wall_seconds", bulk_update_elapsed,
+                )
+            record_sync_measurement("content_metrics_bulk_update_seconds", bulk_update_elapsed)
+            if updated_count != len(content_updates):
+                raise IntegrityError("Content metrics batch updated an unexpected number of rows.")
+        return len(changed_media) + len(changed_content)
+
+
 def _store_media_metrics_with_timing(*, timing_collector, **kwargs):
     """Time one helper call while the caller's scoped SQL wrapper is active."""
     timing_collector.set_phase("helper")
@@ -1995,6 +3383,21 @@ def _store_media_metrics_with_timing(*, timing_collector, **kwargs):
         helper_wall = time.perf_counter() - started
         helper_sql = timing_collector.sql_total_seconds("helper") - sql_before
         timing_collector.record_measurement("helper", "store_media_metrics_wall_seconds", helper_wall)
+        timing_collector.record_measurement(
+            "helper", "non_sql_residual", max(0.0, helper_wall - helper_sql),
+        )
+
+
+def _store_media_metrics_batch_with_timing(*, timing_collector, **kwargs):
+    timing_collector.set_phase("helper")
+    started = time.perf_counter()
+    sql_before = timing_collector.sql_total_seconds("helper")
+    try:
+        return _store_media_metrics_batch(timing_collector=timing_collector, **kwargs)
+    finally:
+        helper_wall = time.perf_counter() - started
+        helper_sql = timing_collector.sql_total_seconds("helper") - sql_before
+        timing_collector.record_measurement("helper", "store_media_metrics_batch_wall_seconds", helper_wall)
         timing_collector.record_measurement(
             "helper", "non_sql_residual", max(0.0, helper_wall - helper_sql),
         )
@@ -2543,6 +3946,26 @@ def _facebook_content_provider_failure(claim, error, *, social_account_id):
     return {"status": status, "error_code": error_code}
 
 
+def _new_instagram_insights_request_client(*, claim, heartbeat, before_send):
+    """Keep the existing Redis pacer, then re-check cancellation before HTTP."""
+    client = InstagramAPIClient()
+    pace_request = client._pace_graph_request
+
+    def pace_then_check_group_admission():
+        pace_request()
+        if not before_send():
+            raise InsightsRequestCancelled(
+                "Request group stopped while waiting for Instagram pacing."
+            )
+
+    # The client is private to this one media request; replacing this bound
+    # method cannot affect another request or change the shared pacer itself.
+    client._pace_graph_request = pace_then_check_group_admission
+    return _HeartbeatInstagramClient(
+        client, claim, heartbeat=heartbeat, before_send=before_send,
+    )
+
+
 def _process_facebook_content_batch(*, claim, state, account):
     try:
         token = MetaCredentialService.get_access_token(social_account=account)
@@ -2607,6 +4030,7 @@ def _process_facebook_content_batch(*, claim, state, account):
                 **current_checkpoint,
                 "pending_media_ids": new_discovered_ids,
                 "offset": 0,
+                "completed_offsets": [],
                 "next_cursor": next_cursor,
                 "has_more": has_more,
                 "pages_fetched": pages_fetched,
@@ -2642,95 +4066,146 @@ def _process_facebook_content_batch(*, claim, state, account):
     if not isinstance(pending_ids, list):
         pending_ids = []
     offset = int(checkpoint.get("offset", 0))
-    processed_this_run = 0
+    completed_offsets = {
+        int(value) for value in checkpoint.get("completed_offsets", [])
+        if isinstance(value, int) or str(value).isdigit()
+    }
+    window_end = min(len(pending_ids), offset + CONTENT_INSIGHTS_BATCH_SIZE)
+    jobs = [
+        (position, str(pending_ids[position]))
+        for position in range(offset, window_end)
+        if position not in completed_offsets
+    ]
+    heartbeat = client._heartbeat
 
-    while offset < len(pending_ids) and processed_this_run < CONTENT_INSIGHTS_BATCH_SIZE:
-        media_id = str(pending_ids[offset])
-        provider_error_reason = ""
+    def fetch_facebook(position, media_id, before_send):
+        request_client = _HeartbeatMetaClient(
+            MetaAPIClient(), claim, heartbeat=heartbeat, before_send=before_send,
+        )
+        started = time.monotonic()
         try:
-            response = client.get(
-                f"/{media_id}/insights",
-                access_token=token,
-                params={
-                    "metric": FACEBOOK_POST_INSIGHTS_METRIC_PARAM,
-                    "period": "lifetime",
-                },
+            response = request_client.get(
+                f"/{media_id}/insights", access_token=token,
+                params={"metric": FACEBOOK_POST_INSIGHTS_METRIC_PARAM, "period": "lifetime"},
             )
-            metric_values = _parse_facebook_post_insights(response)
-        except MetaAPIError as exc:
-            availability, reason = _failure_status(exc)
-            if reason == "invalid_credential":
-                mark_content_sync_terminal(
-                    claim=claim,
-                    status=InsightsSyncStatus.FAILED,
-                    error_code=reason,
-                    reason=reason,
-                )
-                return {"status": InsightsSyncStatus.FAILED, "error_code": reason}
+        except Exception as exc:
+            try:
+                exc._insights_meta_diagnostic = {"http_duration_seconds": time.monotonic() - started}
+            except Exception:
+                pass
+            raise
+        return {
+            "metrics": _parse_facebook_post_insights(response),
+            "response_status": getattr(request_client._client, "last_response_status_code", None),
+            "http_duration_seconds": time.monotonic() - started,
+        }
+
+    request_results, _ = _run_bounded_insights_requests(
+        jobs=jobs, account=account, claim=claim, provider="facebook",
+        fetch_one=fetch_facebook, heartbeat=heartbeat,
+    )
+    persistence_results = []
+    first_retryable = _first_retryable_request_result(request_results)
+    retry_result = None
+    if first_retryable is not None:
+        retry_result = {
+            "status": "retryable", "retryable": True,
+            "error_code": first_retryable.get("reason") or "provider_temporary_error",
+            "reason": first_retryable.get("reason") or "provider_temporary_error",
+            "availability": first_retryable.get("availability"),
+            "media_id": first_retryable["media_id"],
+            "media_position": first_retryable["position"],
+        }
+    elif any(item.get("cancelled_before_send") for item in request_results):
+        retry_result = {
+            "status": "retryable", "retryable": True,
+            "error_code": "provider_temporary_error",
+            "reason": "provider_temporary_error",
+        }
+    terminal_reason = None
+    for item in request_results:
+        if item.get("error"):
+            if item.get("cancelled_before_send"):
+                continue
+            reason = item.get("reason") or "provider_temporary_error"
             if reason in RETRYABLE_REASONS:
-                return {
-                    "status": "retryable",
-                    "retryable": True,
-                    "error_code": reason,
-                    "reason": reason,
-                    "availability": availability,
-                    "media_id": media_id,
-                }
-            provider_error_reason = reason
+                continue
+            if reason == "invalid_credential":
+                terminal_reason = reason
+                continue
+            availability = item.get("availability", "unavailable")
             metric_values = _facebook_post_insight_unavailable_metrics(
                 availability=availability,
-                reason=(
-                    FACEBOOK_INSIGHTS_PERMISSION
-                    if availability == "permission_required"
-                    else reason
-                ),
+                reason=(FACEBOOK_INSIGHTS_PERMISSION if availability == "permission_required" else reason),
             )
-
+            provider_error_reason = reason
+        else:
+            metric_values = item["metrics"]
+            provider_error_reason = ""
         metric_incomplete = any(
             not isinstance(metric_values.get(output_name), dict)
             or metric_values[output_name].get("availability") != "available"
             for output_name in FACEBOOK_REQUIRED_POST_INSIGHT_OUTPUTS
         )
-        attempt_error_code = (
-            provider_error_reason or ("metric_unavailable" if metric_incomplete else "")
+        persistence_results.append({
+            "position": item["position"], "media_id": item["media_id"],
+            "metrics": metric_values, "preserve_available": True,
+            "error_code": provider_error_reason or ("metric_unavailable" if metric_incomplete else ""),
+            "error_reason": (
+                FACEBOOK_INSIGHTS_PERMISSION if provider_error_reason == "permission_required"
+                else provider_error_reason or (
+                    "one_or_more_post_insights_metrics_unavailable" if metric_incomplete else ""
+                )
+            ),
+        })
+
+    if persistence_results:
+        persistence_started = time.monotonic()
+        persistence_collector = _InsightsSqlTimingCollector()
+        for item in persistence_results:
+            with _fenced_stage_transaction(**claim, _timing_collector=persistence_collector) as (locked, work):
+                _store_media_metrics(
+                    account=account, media_id=item["media_id"],
+                    metrics=item["metrics"], preserve_available=True,
+                    sync_state=locked,
+                )
+                current_checkpoint = dict(locked.checkpoint or {})
+                current_checkpoint["offset"] = int(current_checkpoint.get("offset", offset))
+                _checkpoint_record_completed_offsets(current_checkpoint, (item["position"],))
+                locked.checkpoint = current_checkpoint
+                locked.items_processed += 1
+                if item["error_code"] and not locked.error_code:
+                    locked.error_code = item["error_code"]
+                    locked.error_reason = item["error_reason"]
+                _aggregate_overall_status(locked)
+                locked.save(update_fields=(
+                    "checkpoint", "items_processed", "error_code", "error_reason", "status", "updated_at",
+                ))
+                state = locked
+        persistence_seconds = time.monotonic() - persistence_started
+        persistence_snapshot = persistence_collector.snapshot()
+        emit_sync_event(
+            "INSIGHTS_SNAPSHOT_PERSISTED", sync_state_id=state.id,
+            stage="content", snapshot_type="facebook_content_metrics_batch",
+            media_count=len(persistence_results),
+            persistence_duration_ms=round(persistence_seconds * 1000, 3),
+            sql_query_count=persistence_snapshot.get("query_count"),
+            sql_cumulative_ms=round(persistence_snapshot.get("total_sql_seconds", 0.0) * 1000, 3),
         )
-        attempt_error_reason = (
-            FACEBOOK_INSIGHTS_PERMISSION
-            if provider_error_reason == "permission_required"
-            else (
-                provider_error_reason
-                or ("one_or_more_post_insights_metrics_unavailable" if metric_incomplete else "")
-            )
+    processed_this_run = len(persistence_results)
+    if terminal_reason:
+        mark_content_sync_terminal(
+            claim=claim, status=InsightsSyncStatus.FAILED,
+            error_code=terminal_reason, reason=terminal_reason,
         )
-        with _fenced_stage_transaction(**claim) as (locked, work):
-            _store_media_metrics(
-                account=account,
-                media_id=media_id,
-                metrics=metric_values,
-                preserve_available=True,
-                sync_state=locked,
-            )
-            current_checkpoint = dict(locked.checkpoint or {})
-            current_offset = int(current_checkpoint.get("offset", offset))
-            current_checkpoint["offset"] = current_offset + 1
-            locked.checkpoint = current_checkpoint
-            locked.items_processed += 1
-            if attempt_error_code and not locked.error_code:
-                locked.error_code = attempt_error_code
-                locked.error_reason = attempt_error_reason
-            _aggregate_overall_status(locked)
-            locked.save(update_fields=(
-                "checkpoint", "items_processed", "error_code", "error_reason",
-                "status", "updated_at",
-            ))
-            state = locked
-        offset += 1
-        processed_this_run += 1
+        return {"status": InsightsSyncStatus.FAILED, "error_code": terminal_reason}
 
     state.refresh_from_db()
     checkpoint = dict(state.checkpoint or {})
     pending_ids = checkpoint.get("pending_media_ids", [])
     offset = int(checkpoint.get("offset", 0))
+    if retry_result is not None:
+        return retry_result
     has_more = bool(checkpoint.get("has_more"))
     next_cursor = str(checkpoint.get("next_cursor") or "")
     pages_fetched = int(checkpoint.get("pages_fetched", 0))
@@ -2757,6 +4232,7 @@ def _process_facebook_content_batch(*, claim, state, account):
         checkpoint["stop_reason"] = "page_ceiling_reached"
         checkpoint.pop("pending_media_ids", None)
         checkpoint.pop("offset", None)
+        checkpoint.pop("completed_offsets", None)
         return _continue_content_after_page_ceiling(
             claim,
             checkpoint=checkpoint,
@@ -2767,6 +4243,7 @@ def _process_facebook_content_batch(*, claim, state, account):
     if has_more and next_cursor:
         checkpoint.pop("pending_media_ids", None)
         checkpoint.pop("offset", None)
+        checkpoint.pop("completed_offsets", None)
         rearm_claimed_work(
             claim,
             provider_retry_count=0,
@@ -2916,6 +4393,12 @@ def process_content_sync_batch(*, claim):
                     f"{status}:{count}" for status, count in sorted(metrics_statuses.items())
                 ) or "none",
             )
+        heartbeat_stats = client.heartbeat_stats()
+        if heartbeat_stats["heartbeat_count"]:
+            _log_instagram_content_event(
+                "HEARTBEATS", claim=claim, account=account, state=state,
+                level="debug", **heartbeat_stats,
+            )
         return result
 
     _log_instagram_content_event(
@@ -2979,10 +4462,13 @@ def process_content_sync_batch(*, claim):
             )
             if page_cursor:
                 params["after"] = page_cursor
+            page_number = pages_fetched + 1
+            page_request_started_at = timezone.now().isoformat()
             provider_page_started = time.monotonic()
             try:
                 page = _instagram_graph_get(client, f"{account.platform_account_id}/media", access_token=token, params=params)
             except InstagramAPIError as exc:
+                page_request_completed_at = timezone.now().isoformat()
                 provider_elapsed = time.monotonic() - provider_page_started
                 timings["provider_page_operation_seconds"] += provider_elapsed
                 timings["provider_http_seconds"] += _instagram_client_timing(
@@ -2995,6 +4481,17 @@ def process_content_sync_batch(*, claim):
                     client, "last_pacer_wait_seconds",
                 )
                 _, reason = _failure_status(exc)
+                emit_sync_event(
+                    "INSIGHTS_CONTENT_PAGE_FAILED",
+                    sync_state_id=claim.get("sync_state_id"),
+                    stage="content",
+                    task_id=(current_sync_scope() or {}).get("task_id"),
+                    page_number=page_number,
+                    request_started_at=page_request_started_at,
+                    request_completed_at=page_request_completed_at,
+                    provider_duration_ms=round(provider_elapsed * 1000, 3),
+                    failure_category=reason,
+                )
                 if reason in RETRYABLE_REASONS:
                     result = {"status": "retryable", "retryable": True, "error_code": reason, "reason": reason}
                     return finish_batch(result, "retryable_failure")
@@ -3003,6 +4500,7 @@ def process_content_sync_batch(*, claim):
                 result = {"status": status, "error_code": reason}
                 return finish_batch(result, "terminal_failure")
             provider_elapsed = time.monotonic() - provider_page_started
+            page_request_completed_at = timezone.now().isoformat()
             timings["provider_page_operation_seconds"] += provider_elapsed
             page_http_elapsed = _instagram_client_timing(
                 client, "last_http_duration_seconds",
@@ -3031,9 +4529,22 @@ def process_content_sync_batch(*, claim):
                 http_status=page_http_status or "unavailable",
             )
             page_transaction_started = time.monotonic()
-            with _fenced_stage_transaction(**claim) as (locked, work):
+            page_timing_collector = _InsightsSqlTimingCollector()
+            page_diagnostics = {}
+            with _fenced_stage_transaction(
+                **claim, _timing_collector=page_timing_collector,
+            ) as (locked, work):
+                page_timing_collector.set_phase("media_normalization")
                 page_persist_started = time.monotonic()
-                eligible_ids, next_cursor, has_more = _persist_media_page(state=locked, account=account, page=page, since=since, until=until)
+                eligible_ids, next_cursor, has_more = _persist_media_page(
+                    state=locked,
+                    account=account,
+                    page=page,
+                    since=since,
+                    until=until,
+                    timing_collector=page_timing_collector,
+                    page_diagnostics=page_diagnostics,
+                )
                 page_persist_elapsed = time.monotonic() - page_persist_started
                 timings["page_persist_filter_seconds"] += page_persist_elapsed
                 page_eligible_count = len(eligible_ids)
@@ -3043,6 +4554,7 @@ def process_content_sync_batch(*, claim):
                 checkpoint = {
                     "pending_media_ids": eligible_ids,
                     "offset": 0,
+                    "completed_offsets": [],
                     "next_cursor": next_cursor,
                     "has_more": has_more,
                     "pages_fetched": pages_fetched + 1,
@@ -3057,17 +4569,94 @@ def process_content_sync_batch(*, claim):
                 locked.checkpoint = checkpoint
                 _aggregate_overall_status(locked)
                 checkpoint_started = time.monotonic()
+                page_timing_collector.set_phase("checkpoint")
                 locked.save(update_fields=("status", "content_status", "started_at", "completed_at", "items_discovered", "items_total", "checkpoint", "updated_at"))
                 checkpoint_elapsed = time.monotonic() - checkpoint_started
+                page_timing_collector.record_measurement(
+                    "page", "checkpoint_persistence_seconds", checkpoint_elapsed,
+                )
+                record_sync_measurement("page_checkpoint_persistence_seconds", checkpoint_elapsed)
                 timings["checkpoint_persistence_seconds"] += checkpoint_elapsed
                 checkpoint_write_count += 1
                 state = locked
             page_transaction_elapsed = time.monotonic() - page_transaction_started
+            page_timing_collector.record_measurement(
+                "page", "page_transaction_seconds", page_transaction_elapsed,
+            )
             timings["page_transaction_seconds"] += page_transaction_elapsed
+            page_timing_snapshot = page_timing_collector.snapshot()
+            page_measurements = page_timing_snapshot.get("measurements", {})
+            page_measurement_seconds = lambda name: sum(
+                value.get("total_seconds", 0.0)
+                for phase_values in page_measurements.values()
+                for measurement_name, value in phase_values.items()
+                if measurement_name == name
+            )
+            emit_sync_event(
+                "INSIGHTS_SNAPSHOT_PERSISTED",
+                sync_state_id=state.id,
+                stage="content",
+                snapshot_type="content_page_metadata",
+                task_id=(current_sync_scope() or {}).get("task_id"),
+                page_number=page_number,
+                media_count=page_eligible_count,
+                persistence_duration_ms=round(page_transaction_elapsed * 1000, 3),
+                metadata_persistence_duration_ms=round(page_persist_elapsed * 1000, 3),
+                sql_query_count=page_timing_snapshot.get("query_count"),
+                sql_cumulative_ms=round(page_timing_snapshot.get("total_sql_seconds", 0.0) * 1000, 3),
+                content_snapshot_persistence_ms=round(
+                    page_measurement_seconds("content_snapshot_persistence_seconds") * 1000, 3,
+                ),
+                media_snapshot_persistence_ms=round(
+                    page_measurement_seconds("media_snapshot_persistence_seconds") * 1000, 3,
+                ),
+                bulk_create_ms=round(sum(
+                    page_measurement_seconds(name)
+                    for name in ("content_bulk_create_seconds", "media_bulk_create_seconds")
+                ) * 1000, 3),
+                bulk_update_ms=round(sum(
+                    page_measurement_seconds(name)
+                    for name in ("content_bulk_update_seconds", "media_bulk_update_seconds")
+                ) * 1000, 3),
+                checkpoint_update_ms=round(
+                    page_measurement_seconds("checkpoint_persistence_seconds") * 1000, 3,
+                ),
+            )
+            page_transaction_measurements = page_measurements.get("outer_transaction", {})
+            emit_sync_event(
+                "INSIGHTS_CONTENT_PAGE_TIMING",
+                sync_state_id=state.id,
+                stage="content",
+                task_id=(current_sync_scope() or {}).get("task_id"),
+                page_number=page_number,
+                raw_items_returned=page_diagnostics.get("raw_item_count", 0),
+                eligible_items=page_diagnostics.get("eligible_item_count", page_eligible_count),
+                unique_eligible_items=page_diagnostics.get("unique_eligible_item_count", page_eligible_count),
+                duplicate_raw_ids=page_diagnostics.get("duplicate_raw_id_count", 0),
+                duplicate_eligible_ids=page_diagnostics.get("duplicate_eligible_id_count", 0),
+                has_next=bool(has_more),
+                request_started_at=page_request_started_at,
+                request_completed_at=page_request_completed_at,
+                provider_request_duration_ms=round(provider_elapsed * 1000, 3),
+                provider_http_duration_ms=round(page_http_elapsed * 1000, 3),
+                provider_pacer_wait_ms=round(page_pacer_elapsed * 1000, 3),
+                provider_response_status=page_http_status,
+                page_persistence_duration_ms=round(page_persist_elapsed * 1000, 3),
+                transaction_duration_ms=round(page_transaction_elapsed * 1000, 3),
+                transaction_atomic_exit_ms=round(
+                    page_transaction_measurements.get("outer_atomic_exit_seconds", {}).get(
+                        "total_seconds", 0.0,
+                    ) * 1000,
+                    3,
+                ),
+                sql_query_count=page_timing_snapshot.get("query_count"),
+                sql_cumulative_ms=round(page_timing_snapshot.get("total_sql_seconds", 0.0) * 1000, 3),
+            )
             pages_fetched = int(checkpoint["pages_fetched"])
             _log_instagram_content_event(
                 "PAGE_PERSIST", claim=claim, account=account, state=state,
                 level="info", eligible_count=page_eligible_count,
+                page_number=page_number,
                 eligible_media=bool(page_eligible_count),
                 discovered_count=state.items_discovered, total=state.items_total,
                 processed_count=0,
@@ -3075,6 +4664,25 @@ def process_content_sync_batch(*, claim):
                 duration_seconds=round(page_persist_elapsed, 6),
                 transaction_duration_seconds=round(page_transaction_elapsed, 6),
                 checkpoint_duration_seconds=round(checkpoint_elapsed, 6),
+                query_count=page_timing_collector.query_count(),
+                sql_duration_seconds=round(
+                    page_timing_collector.total_sql_seconds(), 6,
+                ),
+                media_normalization_seconds=round(
+                    page_timing_collector.measurement_total_seconds(
+                        "media_normalization_seconds",
+                    ), 6,
+                ),
+                content_snapshot_persistence_seconds=round(
+                    page_timing_collector.measurement_total_seconds(
+                        "content_snapshot_persistence_seconds",
+                    ), 6,
+                ),
+                media_snapshot_persistence_seconds=round(
+                    page_timing_collector.measurement_total_seconds(
+                        "media_snapshot_persistence_seconds",
+                    ), 6,
+                ),
             )
             if page_eligible_count or not has_more or not next_cursor or pages_fetched >= max_pages:
                 break
@@ -3082,121 +4690,281 @@ def process_content_sync_batch(*, claim):
     offset = int(checkpoint.get("offset", 0))
     processed_this_run = 0
     partial = bool(state.error_code)
-    while offset < len(pending_ids) and processed_this_run < CONTENT_INSIGHTS_BATCH_SIZE:
-        media_id = str(pending_ids[offset])
-        metric_operation_started = time.monotonic()
-        metrics_request_count += 1
+    completed_offsets = {
+        int(value) for value in checkpoint.get("completed_offsets", [])
+        if isinstance(value, int) or str(value).isdigit()
+    }
+    remaining_batch = INSTAGRAM_CONTENT_INSIGHTS_BATCH_SIZE
+    window_end = min(len(pending_ids), offset + remaining_batch)
+    jobs = [
+        (position, str(pending_ids[position]))
+        for position in range(offset, window_end)
+        if position not in completed_offsets
+    ]
+    heartbeat = client._heartbeat
+
+    def fetch_instagram(position, media_id, before_send):
+        request_client = _new_instagram_insights_request_client(
+            claim=claim, heartbeat=heartbeat, before_send=before_send,
+        )
+        started = time.monotonic()
         try:
-            response = _instagram_graph_get(client, f"{media_id}/insights", access_token=token, params={"metric": "reach,views,shares,saved,total_interactions"})
-            metric_parse_started = time.monotonic()
-            metric_values = _parse_media_metrics(response)
-            timings["metrics_values_parse_seconds"] += time.monotonic() - metric_parse_started
-        except InstagramAPIError as exc:
-            metric_operation_elapsed = time.monotonic() - metric_operation_started
-            timings["metrics_operation_seconds"] += metric_operation_elapsed
+            response = _instagram_graph_get(
+                request_client, f"{media_id}/insights", access_token=token,
+                params={"metric": "reach,views,shares,saved,total_interactions"},
+            )
+            parse_started = time.monotonic()
+            metrics = _parse_media_metrics(response)
+            parse_seconds = time.monotonic() - parse_started
+            return {
+                "metrics": metrics,
+                "response_status": _instagram_client_timing(request_client, "last_http_status_code", None),
+                "http_duration_seconds": _instagram_client_timing(request_client, "last_http_duration_seconds"),
+                "pacing_wait_seconds": _instagram_client_timing(request_client, "last_pacer_wait_seconds"),
+                "parse_seconds": parse_seconds,
+            }
+        except Exception as exc:
+            try:
+                exc._insights_meta_diagnostic = {
+                    "http_duration_seconds": _instagram_client_timing(request_client, "last_http_duration_seconds"),
+                    "pacing_wait_seconds": _instagram_client_timing(request_client, "last_pacer_wait_seconds"),
+                }
+            except Exception:
+                pass
+            raise
+        finally:
+            record_sync_measurement("instagram_media_insights_request_seconds", time.monotonic() - started)
+
+    request_results, _ = _run_bounded_insights_requests(
+        jobs=jobs, account=account, claim=claim, provider="instagram",
+        fetch_one=fetch_instagram,
+    )
+    group_results = []
+    retry_result = None
+    terminal_reason = None
+    group_partial = False
+    for item in request_results:
+        metrics_request_count += 1
+        timings["metrics_operation_seconds"] += item["duration_seconds"]
+        metric_http_elapsed = item.get("http_duration_seconds", 0.0)
+        metric_pacer_elapsed = item.get("pacing_wait_seconds", 0.0)
+        metrics_http_seconds += metric_http_elapsed
+        metrics_pacer_seconds += metric_pacer_elapsed
+        timings["metrics_http_seconds"] += metric_http_elapsed
+        timings["pacer_wait_seconds"] += metric_pacer_elapsed
+        metrics_max_http_seconds = max(metrics_max_http_seconds, metric_http_elapsed)
+        status_key = str(item.get("response_status") or "unavailable")
+        metrics_statuses[status_key] = metrics_statuses.get(status_key, 0) + 1
+        timings["metrics_response_parse_seconds"] += item.get("parse_seconds", 0.0)
+        if item.get("error"):
+            if item.get("cancelled_before_send"):
+                continue
             metrics_failed_count += 1
-            metric_http_elapsed = _instagram_client_timing(
-                client, "last_http_duration_seconds",
-            )
-            metric_pacer_elapsed = _instagram_client_timing(
-                client, "last_pacer_wait_seconds",
-            )
-            metric_response_parse_elapsed = _instagram_client_timing(
-                client, "last_response_parse_duration_seconds",
-            )
-            metrics_http_seconds += metric_http_elapsed
-            metrics_pacer_seconds += metric_pacer_elapsed
-            timings["metrics_http_seconds"] += metric_http_elapsed
-            timings["metrics_response_parse_seconds"] += metric_response_parse_elapsed
-            timings["pacer_wait_seconds"] += metric_pacer_elapsed
-            metrics_max_http_seconds = max(metrics_max_http_seconds, metric_http_elapsed)
-            metric_status = getattr(
-                getattr(client, "_client", None),
-                "last_http_status_code",
-                None,
-            )
-            status_key = str(metric_status or "unavailable")
-            metrics_statuses[status_key] = metrics_statuses.get(status_key, 0) + 1
-            availability, reason = _failure_status(exc)
+            reason = item.get("reason") or "provider_temporary_error"
+            availability = item.get("availability", "unavailable")
             if reason in RETRYABLE_REASONS:
-                result = {"status": "retryable", "retryable": True, "error_code": reason, "reason": reason, "media_id": media_id}
-                return finish_batch(result, "retryable_failure", processed_count=processed_this_run)
+                if retry_result is None:
+                    retry_result = {
+                        "status": "retryable", "retryable": True,
+                        "error_code": reason, "reason": reason,
+                        "media_id": item["media_id"],
+                    }
+                continue
             if reason == "invalid_credential":
-                mark_content_sync_terminal(claim=claim, status=InsightsSyncStatus.FAILED, error_code=reason, reason=reason)
-                result = {"status": InsightsSyncStatus.FAILED, "error_code": reason}
-                return finish_batch(result, "terminal_failure", processed_count=processed_this_run)
-            partial = True
-            metric_persist_started = time.monotonic()
-            failure_timing_collector = _InsightsSqlTimingCollector()
-            _record_media_failure(
-                claim=claim, account=account, state=state, media_id=media_id,
-                error_code=reason, reason=reason, availability=availability,
-                timings=timings, timing_collector=failure_timing_collector,
-            )
-            timings["metrics_persistence_seconds"] += time.monotonic() - metric_persist_started
-            offset += 1
-            state.refresh_from_db()
-            checkpoint = dict(state.checkpoint or {})
-            pending_ids = checkpoint.get("pending_media_ids", [])
-            processed_this_run += 1
-            continue
+                terminal_reason = reason
+                continue
+            metric_values = {
+                output_name: _unavailable_metric(
+                    label=label, source="instagram", availability=availability,
+                    reason=reason, provider_metric=provider_name, period="lifetime",
+                )
+                for output_name, provider_name, label in MEDIA_INSIGHT_SPECS
+            }
+            group_partial = True
+            group_results.append({
+                "position": item["position"], "media_id": item["media_id"],
+                "metrics": metric_values, "preserve_available": True,
+                "error_code": reason, "error_reason": reason,
+            })
         else:
-            metric_operation_elapsed = time.monotonic() - metric_operation_started
-            timings["metrics_operation_seconds"] += metric_operation_elapsed
-            metric_http_elapsed = _instagram_client_timing(
-                client, "last_http_duration_seconds",
-            )
-            metric_pacer_elapsed = _instagram_client_timing(
-                client, "last_pacer_wait_seconds",
-            )
-            metric_response_parse_elapsed = _instagram_client_timing(
-                client, "last_response_parse_duration_seconds",
-            )
-            metrics_http_seconds += metric_http_elapsed
-            metrics_pacer_seconds += metric_pacer_elapsed
-            timings["metrics_http_seconds"] += metric_http_elapsed
-            timings["metrics_response_parse_seconds"] += metric_response_parse_elapsed
-            timings["pacer_wait_seconds"] += metric_pacer_elapsed
-            metrics_max_http_seconds = max(metrics_max_http_seconds, metric_http_elapsed)
-            metric_status = getattr(
-                getattr(client, "_client", None),
-                "last_http_status_code",
-                None,
-            )
-            status_key = str(metric_status or "unavailable")
-            metrics_statuses[status_key] = metrics_statuses.get(status_key, 0) + 1
-        unavailable = any(metric.get("availability") != "available" for metric in metric_values.values())
-        partial = partial or unavailable
+            metric_values = item["metrics"]
+            unavailable = any(metric.get("availability") != "available" for metric in metric_values.values())
+            group_partial = group_partial or unavailable
+            group_results.append({
+                "position": item["position"], "media_id": item["media_id"],
+                "metrics": metric_values, "preserve_available": unavailable,
+            })
+            timings["metrics_values_parse_seconds"] += item.get("parse_seconds", 0.0)
+
+    if retry_result is None and any(
+        item.get("cancelled_before_send") for item in request_results
+    ):
+        retry_result = {
+            "status": "retryable", "retryable": True,
+            "error_code": "provider_temporary_error",
+            "reason": "provider_temporary_error",
+        }
+
+    if group_results:
         metric_persist_started = time.monotonic()
         post_timing_collector = _InsightsSqlTimingCollector()
-        with _fenced_stage_transaction(
-            **claim, _timing_collector=post_timing_collector,
-        ) as (locked, work):
-            _store_media_metrics_with_timing(
+        with _fenced_stage_transaction(**claim, _timing_collector=post_timing_collector) as (locked, work):
+            _store_media_metrics_batch_with_timing(
                 timing_collector=post_timing_collector,
                 account=account,
-                media_id=media_id,
-                metrics=metric_values,
-                preserve_available=unavailable,
+                results=group_results,
                 sync_state=locked,
             )
+            completed_count = len(group_results)
             current_checkpoint = dict(locked.checkpoint or {})
-            current_checkpoint["offset"] = int(current_checkpoint.get("offset", offset)) + 1
+            current_checkpoint["offset"] = int(current_checkpoint.get("offset", offset))
+            _checkpoint_record_completed_offsets(
+                current_checkpoint, (item["position"] for item in group_results),
+            )
             locked.checkpoint = current_checkpoint
-            locked.items_processed += 1
-            if unavailable and not locked.error_code:
+            locked.items_processed += completed_count
+            first_failure = next((entry for entry in group_results if entry.get("error_code")), None)
+            if first_failure and not locked.error_code:
+                locked.error_code = first_failure["error_code"]
+                locked.error_reason = first_failure["error_reason"]
+            elif group_partial and not locked.error_code:
                 locked.error_code = "metric_unavailable"
                 locked.error_reason = "one_or_more_media_metrics_unavailable"
-            checkpoint_started = time.monotonic()
+            checkpoint_started = time.perf_counter()
             post_timing_collector.set_phase("checkpoint")
-            locked.save(update_fields=("checkpoint", "items_processed", "error_code", "error_reason", "updated_at"))
-            checkpoint_elapsed = time.monotonic() - checkpoint_started
+            locked.save(update_fields=(
+                "checkpoint", "items_processed", "error_code", "error_reason", "updated_at",
+            ))
+            checkpoint_elapsed = time.perf_counter() - checkpoint_started
+            post_timing_collector.record_measurement("checkpoint", "checkpoint_persistence_seconds", checkpoint_elapsed)
+            post_timing_collector.record_measurement(
+                "checkpoint", "checkpoint_update_wall_seconds", checkpoint_elapsed,
+            )
+            record_sync_measurement("metrics_checkpoint_persistence_seconds", checkpoint_elapsed)
             timings["checkpoint_persistence_seconds"] += checkpoint_elapsed
             checkpoint_write_count += 1
             state = locked
         timings["metrics_persistence_seconds"] += time.monotonic() - metric_persist_started
-        offset += 1
-        processed_this_run += 1
+        metric_persistence_elapsed = time.monotonic() - metric_persist_started
+        metrics_timing_snapshot = post_timing_collector.snapshot()
+        metric_measurements = metrics_timing_snapshot.get("measurements", {})
+        metric_measurement_seconds = lambda name: sum(
+            value.get("total_seconds", 0.0)
+            for phase_values in metric_measurements.values()
+            for measurement_name, value in phase_values.items()
+            if measurement_name == name
+        )
+
+        def metric_phase_measurement_ms(phase, name):
+            return round(
+                metric_measurements.get(phase, {}).get(name, {}).get("total_seconds", 0.0) * 1000,
+                3,
+            )
+
+        def metric_db_operation_ms(phase, operation):
+            return round(
+                post_timing_collector.sql_operation_seconds(phase, operation) * 1000,
+                3,
+            )
+
+        def metric_db_operation_count(phase, operation):
+            return post_timing_collector.sql_operation_count(phase, operation)
+
+        emit_sync_event(
+            "INSIGHTS_SNAPSHOT_PERSISTED", sync_state_id=state.id,
+            stage="content", snapshot_type="content_metrics_batch",
+            batch_number=(initial_processed_count // INSTAGRAM_CONTENT_INSIGHTS_BATCH_SIZE) + 1,
+            media_count=completed_count,
+            persistence_duration_ms=round(metric_persistence_elapsed * 1000, 3),
+            transaction_duration_ms=round(metric_persistence_elapsed * 1000, 3),
+            transaction_atomic_exit_ms=round(
+                metric_measurement_seconds("outer_atomic_exit_seconds") * 1000, 3,
+            ),
+            sync_state_select_for_update_ms=metric_phase_measurement_ms(
+                "fence_state_lock", "wall_seconds",
+            ),
+            sync_state_select_db_execute_ms=metric_db_operation_ms(
+                "fence_state_lock", "select_for_update_sync_state",
+            ),
+            sync_state_select_query_count=metric_db_operation_count(
+                "fence_state_lock", "select_for_update_sync_state",
+            ),
+            sync_work_select_for_update_ms=metric_phase_measurement_ms(
+                "fence_work_lock", "wall_seconds",
+            ),
+            sync_work_select_db_execute_ms=metric_db_operation_ms(
+                "fence_work_lock", "select_for_update_sync_work",
+            ),
+            sync_work_select_query_count=metric_db_operation_count(
+                "fence_work_lock", "select_for_update_sync_work",
+            ),
+            media_snapshot_select_for_update_ms=metric_phase_measurement_ms(
+                "metrics_media_snapshot_select", "wall_seconds",
+            ),
+            media_snapshot_select_db_execute_ms=metric_db_operation_ms(
+                "metrics_media_snapshot_select", "select_for_update_media",
+            ),
+            media_snapshot_select_query_count=metric_db_operation_count(
+                "metrics_media_snapshot_select", "select_for_update_media",
+            ),
+            content_snapshot_select_for_update_ms=metric_phase_measurement_ms(
+                "metrics_content_snapshot_select", "wall_seconds",
+            ),
+            content_snapshot_select_db_execute_ms=metric_db_operation_ms(
+                "metrics_content_snapshot_select", "select_for_update_content",
+            ),
+            content_snapshot_select_query_count=metric_db_operation_count(
+                "metrics_content_snapshot_select", "select_for_update_content",
+            ),
+            media_snapshot_bulk_update_ms=metric_phase_measurement_ms(
+                "metrics_media_bulk_update", "wall_seconds",
+            ),
+            media_snapshot_bulk_update_db_execute_ms=metric_db_operation_ms(
+                "metrics_media_bulk_update", "update_media",
+            ),
+            media_snapshot_bulk_update_query_count=metric_db_operation_count(
+                "metrics_media_bulk_update", "update_media",
+            ),
+            content_snapshot_bulk_update_ms=metric_phase_measurement_ms(
+                "metrics_content_bulk_update", "wall_seconds",
+            ),
+            content_snapshot_bulk_update_db_execute_ms=metric_db_operation_ms(
+                "metrics_content_bulk_update", "update_content",
+            ),
+            content_snapshot_bulk_update_query_count=metric_db_operation_count(
+                "metrics_content_bulk_update", "update_content",
+            ),
+            checkpoint_update_db_execute_ms=metric_db_operation_ms(
+                "checkpoint", "checkpoint_update",
+            ),
+            checkpoint_update_query_count=metric_db_operation_count(
+                "checkpoint", "checkpoint_update",
+            ),
+            sql_query_count=metrics_timing_snapshot.get("query_count"),
+            sql_cumulative_ms=round(metrics_timing_snapshot.get("total_sql_seconds", 0.0) * 1000, 3),
+            bulk_update_ms=round(
+                metric_phase_measurement_ms("metrics_media_bulk_update", "wall_seconds")
+                + metric_phase_measurement_ms("metrics_content_bulk_update", "wall_seconds"),
+                3,
+            ),
+            checkpoint_update_ms=metric_phase_measurement_ms(
+                "checkpoint", "checkpoint_update_wall_seconds",
+            ),
+        )
+        checkpoint = dict(state.checkpoint or {})
+        offset = int(checkpoint.get("offset", offset))
+        processed_this_run += completed_count
+        partial = partial or group_partial
+
+    if retry_result is not None:
+        return finish_batch(retry_result, "retryable_failure", processed_count=processed_this_run)
+    if terminal_reason is not None:
+        mark_content_sync_terminal(
+            claim=claim, status=InsightsSyncStatus.FAILED,
+            error_code=terminal_reason, reason=terminal_reason,
+        )
+        result = {"status": InsightsSyncStatus.FAILED, "error_code": terminal_reason}
+        return finish_batch(result, "terminal_failure", processed_count=processed_this_run)
     checkpoint = dict(state.checkpoint or {})
     pending_ids = checkpoint.get("pending_media_ids", [])
     offset = int(checkpoint.get("offset", 0))
@@ -3394,6 +5162,15 @@ def handle_retryable_stage_result(claim, result):
             work.last_error_code = error_code
             work.last_error_reason = reason
             work.save()
+            emit_sync_event(
+                "INSIGHTS_SYNC_RETRY_SCHEDULED",
+                sync_state_id=state.id,
+                stage=work.stage,
+                retry_count=work.provider_retry_count,
+                rescheduling_delay_ms=delay * 1000,
+                failure_category=error_code,
+                next_attempt_at=work.next_attempt_at.isoformat(),
+            )
             return {"status": "retrying", "retry_at": work.next_attempt_at.isoformat()}
 
         if work.stage == InsightsSyncWorkStage.ACCOUNT:
@@ -3415,6 +5192,16 @@ def handle_retryable_stage_result(claim, result):
                 availability="provider_error",
                 reason=error_code,
             )
+            checkpoint = dict(state.checkpoint or {})
+            expected_position = result.get("media_position")
+            current_offset = int(checkpoint.get("offset", 0))
+            if (
+                expected_position is not None
+                and int(expected_position) != current_offset
+            ):
+                raise IntegrityError(
+                    "Retry exhaustion does not match the next incomplete Facebook media item."
+                )
             _store_media_metrics(
                 account=state.social_account,
                 media_id=media_id,
@@ -3422,8 +5209,8 @@ def handle_retryable_stage_result(claim, result):
                 preserve_available=True,
                 sync_state=state,
             )
-            checkpoint = dict(state.checkpoint or {})
-            checkpoint["offset"] = int(checkpoint.get("offset", 0)) + 1
+            checkpoint["offset"] = current_offset + 1
+            _checkpoint_record_completed_offsets(checkpoint, ())
             state.checkpoint = checkpoint
             state.items_processed += 1
             state.content_status = InsightsSyncStatus.SYNCING
@@ -3463,6 +5250,7 @@ def handle_retryable_stage_result(claim, result):
                 )
                 checkpoint = dict(state.checkpoint or {})
                 checkpoint["offset"] = int(checkpoint.get("offset", 0)) + 1
+                _checkpoint_record_completed_offsets(checkpoint, ())
                 state.checkpoint = checkpoint
                 state.items_processed += 1
             state.content_status = InsightsSyncStatus.PARTIAL

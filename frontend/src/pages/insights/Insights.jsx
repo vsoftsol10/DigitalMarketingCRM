@@ -17,6 +17,8 @@ import OrganizationRequiredEmptyState from "../../components/organization/Organi
 import formatApiErrorMessage from "../../utils/apiErrorMessage";
 
 const PERIOD_DAYS = { "7D": 7, "30D": 30, "28D": 28 };
+const ACTIVE_SYNC_POLL_INTERVAL_MS = 15000;
+const QUEUED_SYNC_POLL_INTERVAL_MS = 2000;
 const ACTIVE_SYNC_STATUSES = ["queued", "syncing"];
 const TERMINAL_SYNC_STATUSES = ["complete", "partial", "failed"];
 
@@ -44,12 +46,15 @@ function isActiveSyncRunning(activeSync) {
     || stageStatuses.some((status) => ACTIVE_SYNC_STATUSES.includes(status));
 }
 
-const accountSnapshotKey = (scope) => [
-  "insights-account-snapshot",
+const VIEWER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+const reportKey = (scope) => [
+  "insights-report",
   scope.organizationId,
   scope.socialAccountId,
   scope.duration,
   scope.platform,
+  VIEWER_TIME_ZONE,
 ];
 const contentSnapshotKey = (scope) => [
   "insights-content-snapshot",
@@ -127,23 +132,36 @@ export default function Insights() {
   }) : null, [accountId, dateRange.since, dateRange.until, duration, organizationId, selected, selectedPlatform]);
   const currentScopeKey = currentScope ? scopeKey(currentScope) : "";
 
-  const accountSnapshotQuery = useQuery({
-    queryKey: ["insights-account-snapshot", organizationId, accountId, duration, selectedPlatform],
-    queryFn: ({ signal }) => insightsService.getAccountSnapshot(
+  const reportScope = currentScope || {
+    organizationId,
+    socialAccountId: accountId,
+    duration,
+    platform: selectedPlatform,
+  };
+  const reportQuery = useQuery({
+    queryKey: reportKey(reportScope),
+    queryFn: ({ signal }) => insightsService.getReport(
       organizationId,
       accountId,
-      { ...dateRange, platform: selectedPlatform, signal },
+      { ...dateRange, platform: selectedPlatform, timezone: VIEWER_TIME_ZONE, signal },
     ),
     enabled: selected,
     retry: false,
     placeholderData: undefined,
-    refetchInterval: (query) => isActiveSyncRunning(query.state.data?.freshness?.active_sync) ? 5000 : false,
+    refetchInterval: (query) => {
+      const sync = query.state.data?.freshness?.active_sync;
+      if (!isActiveSyncRunning(sync)) return false;
+      const stageStatuses = [sync.account_status, sync.content_status];
+      return sync.status === "queued" || stageStatuses.includes("queued")
+        ? QUEUED_SYNC_POLL_INTERVAL_MS
+        : ACTIVE_SYNC_POLL_INTERVAL_MS;
+    },
     refetchIntervalInBackground: false,
   });
 
-  const activeSync = accountSnapshotQuery.data?.freshness?.active_sync;
+  const activeSync = reportQuery.data?.freshness?.active_sync;
   const activeSyncStatus = activeSync?.status;
-  const accountSyncStatus = activeSyncStatus || accountSnapshotQuery.data?.freshness?.sync?.status;
+  const accountSyncStatus = activeSyncStatus || reportQuery.data?.freshness?.sync?.status;
 
   const contentSnapshotQuery = useQuery({
     queryKey: ["insights-content-snapshot", organizationId, accountId, duration, selectedPlatform, contentPage],
@@ -165,15 +183,15 @@ export default function Insights() {
     ),
     retry: false,
     onSuccess: async (response, scope) => {
-      const key = accountSnapshotKey(scope);
+      const key = reportKey(scope);
       if (response.status === 202) {
         await Promise.all([
           queryClient.fetchQuery({
             queryKey: key,
-            queryFn: ({ signal }) => insightsService.getAccountSnapshot(
+            queryFn: ({ signal }) => insightsService.getReport(
               scope.organizationId,
               scope.socialAccountId,
-              { since: scope.since, until: scope.until, platform: scope.platform, signal },
+              { since: scope.since, until: scope.until, platform: scope.platform, timezone: VIEWER_TIME_ZONE, signal },
             ),
             staleTime: 0,
           }).catch(() => {}),
@@ -186,10 +204,10 @@ export default function Insights() {
         await Promise.all([
           queryClient.fetchQuery({
             queryKey: key,
-            queryFn: ({ signal }) => insightsService.getAccountSnapshot(
+            queryFn: ({ signal }) => insightsService.getReport(
               scope.organizationId,
               scope.socialAccountId,
-              { since: scope.since, until: scope.until, platform: scope.platform, signal },
+              { since: scope.since, until: scope.until, platform: scope.platform, timezone: VIEWER_TIME_ZONE, signal },
             ),
             staleTime: 0,
           }).catch(() => {}),
@@ -248,7 +266,7 @@ export default function Insights() {
     if (pagination?.has_previous) setContentPage((page) => Math.max(1, page - 1));
   }
 
-  const accountData = accountSnapshotQuery.data;
+  const accountData = reportQuery.data;
   const contentData = contentSnapshotQuery.data;
   const accountOverview = accountData?.account_overview;
   const rawMetrics = accountOverview?.metrics || {};
@@ -262,7 +280,7 @@ export default function Insights() {
     },
   ]));
   const accountSync = accountData?.freshness?.sync;
-  const contentSync = contentData?.freshness?.sync;
+  const contentSync = reportQuery.data?.freshness?.sync;
   const activeAccountStageStatus = activeSync?.account_status;
   const activeContentStageStatus = activeSync?.content_status;
   const accountStageStatus = ACTIVE_SYNC_STATUSES.includes(activeAccountStageStatus)
@@ -274,10 +292,10 @@ export default function Insights() {
     ? activeContentStageStatus
     : contentSync?.content_status || contentSync?.status;
   const accountSnapshotFreshness = accountData?.freshness?.account_snapshot;
-  const contentFreshness = contentData?.freshness?.content;
+  const contentFreshness = reportQuery.data?.freshness?.content;
   const accountSnapshotRange = formatSnapshotRange(accountSnapshotFreshness?.since, accountSnapshotFreshness?.until);
   const contentSnapshotRange = formatSnapshotRange(contentFreshness?.since, contentFreshness?.until);
-  const accountLoading = selected && accountSnapshotQuery.isLoading;
+  const accountLoading = selected && reportQuery.isLoading;
   const contentLoading = selected && contentSnapshotQuery.isLoading;
   const pagination = contentData?.content_performance?.pagination;
   const overallSyncStatus = accountSyncStatus;
@@ -324,7 +342,7 @@ export default function Insights() {
     setFinalizingSyncScopes((current) => new Set(current).add(completedScopeKey));
     void Promise.all([
       queryClient.invalidateQueries({
-        queryKey: accountSnapshotKey(currentScope),
+        queryKey: reportKey(currentScope),
         refetchType: "active",
       }),
       queryClient.invalidateQueries({
@@ -492,14 +510,14 @@ export default function Insights() {
           }}
         />
       )}
-      {selected && accountSnapshotQuery.isError && (
+      {selected && reportQuery.isError && (
         <Alert
           severity="error"
-          action={<Button color="inherit" size="small" onClick={() => accountSnapshotQuery.refetch()}>Retry</Button>}
+          action={<Button color="inherit" size="small" onClick={() => reportQuery.refetch()}>Retry</Button>}
         >
           {accountData
-            ? `Could not refresh account Insights. Previously loaded data remains visible. ${formatApiErrorMessage(accountSnapshotQuery.error, { fallback: "Please try again." })}`
-            : formatApiErrorMessage(accountSnapshotQuery.error, { fallback: "Could not load account Insights for the selected account. Please try again." })}
+            ? `Could not refresh account Insights. Previously loaded data remains visible. ${formatApiErrorMessage(reportQuery.error, { fallback: "Please try again." })}`
+            : formatApiErrorMessage(reportQuery.error, { fallback: "Could not load account Insights for the selected account. Please try again." })}
         </Alert>
       )}
       {selected && contentSnapshotQuery.isError && (
@@ -638,13 +656,14 @@ export default function Insights() {
       <Stack spacing={2.5} sx={{ width: "100%", minWidth: 0 }}>
         <InsightsStats metrics={metrics} loading={accountLoading} selected={selected && Boolean(accountData)} />
         <PostPerformanceCard
-          organizationId={organizationId}
-          socialAccountId={accountId}
           platform={selectedPlatform}
-          duration={duration}
           since={dateRange.since}
           until={dateRange.until}
           selected={selected}
+          postPerformance={reportQuery.data?.post_performance}
+          loading={selected && reportQuery.isLoading}
+          error={reportQuery.error}
+          onRetry={() => reportQuery.refetch()}
         />
         <ContentPerformanceCard
           content={contentData?.content_performance}
@@ -658,8 +677,8 @@ export default function Insights() {
         />
       </Stack>
 
-      {selected && (accountSnapshotQuery.isFetching || contentSnapshotQuery.isFetching)
-        && !accountSnapshotQuery.isLoading && !contentSnapshotQuery.isLoading
+      {selected && (reportQuery.isFetching || contentSnapshotQuery.isFetching)
+        && !reportQuery.isLoading && !contentSnapshotQuery.isLoading
         && !isRefreshingInsights && (
         <Box sx={{ position: "fixed", right: { xs: 12, sm: 22 }, bottom: { xs: 12, sm: 20 }, ...insightsGlassSurfaceSx, borderRadius: "12px", px: 1.25, py: 0.8, display: "flex", alignItems: "center", gap: 1 }}>
           <LoadingState label="UPDATING INSIGHTS..." variant="inline" />

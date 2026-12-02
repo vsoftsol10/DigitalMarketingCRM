@@ -1,5 +1,6 @@
 import logging
 import json
+import time
 from datetime import datetime, timezone as datetime_timezone
 from typing import Any, Dict, Optional, Tuple, Union
 
@@ -16,6 +17,11 @@ from .constants import (
     META_TOKEN_URL,
 )
 from .exceptions import MetaAPIError
+from apps.insights.sync_performance import (
+    classify_provider_failure,
+    emit_meta_request,
+    request_operation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -185,30 +191,50 @@ class MetaAPIClient:
         request_params["access_token"] = access_token
 
         url = self._build_url(path)
-
+        response = None
+        request_started = time.monotonic()
+        http_duration = 0.0
+        failure_category = None
         try:
-            response = requests.get(
-                url,
-                params=request_params,
-                timeout=self.timeout,
+            try:
+                try:
+                    response = requests.get(
+                        url,
+                        params=request_params,
+                        timeout=self.timeout,
+                    )
+                finally:
+                    http_duration = time.monotonic() - request_started
+            except requests.RequestException:
+                # GET requests carry the access token in query parameters, and
+                # logging request details or a traceback can expose that token.
+                failure_category = "transport_error"
+                logger.error("Meta GET request failed.")
+
+                raise MetaAPIError(
+                    "Meta API request failed.",
+                ) from None
+
+            payload = self._handle_response(
+                response,
+                response_metadata,
             )
-
-        except requests.RequestException:
-            # GET requests carry the access token in query parameters, and
-            # logging request details or a traceback can expose that token.
-            logger.error("Meta GET request failed.")
-
-            raise MetaAPIError(
-                "Meta API request failed.",
-            ) from None
-
-        payload = self._handle_response(
-            response,
-            response_metadata,
-        )
-        if return_http_status:
-            return payload, response.status_code
-        return payload
+            if return_http_status:
+                return payload, response.status_code
+            return payload
+        except Exception as exc:
+            failure_category = failure_category or classify_provider_failure(exc)
+            raise
+        finally:
+            self.last_response_status_code = getattr(response, "status_code", None)
+            emit_meta_request(
+                provider="facebook",
+                operation=request_operation(path, params, provider="facebook"),
+                method="GET",
+                duration_seconds=http_duration,
+                response_status=self.last_response_status_code,
+                failure_category=failure_category,
+            )
 
     def post(self, path: str, *, access_token: str, data=None) -> dict:
         """POST to Graph without ever logging credentials or request bodies."""

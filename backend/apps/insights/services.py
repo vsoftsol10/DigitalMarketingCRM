@@ -12,13 +12,16 @@ from .selectors import (
     get_connected_accounts_for_organization,
 )
 from .providers import fetch_provider_insights
+from .performance import measure_operation
+from .sync_performance import startup_phase
 
 
 def get_organization_for_user(*, user, organization_id):
-    organization = get_accessible_organization(
-        user=user,
-        organization_id=organization_id,
-    )
+    with measure_operation("organization_lookup"):
+        organization = get_accessible_organization(
+            user=user,
+            organization_id=organization_id,
+        )
     if organization is None:
         # Hide whether an organization exists if it is not accessible.
         raise ResourceNotFoundException("Organization not found.")
@@ -44,14 +47,16 @@ def list_organization_accounts(*, user, organization_id, platform=None):
 
 
 def get_selected_account(*, user, organization_id, social_account_id):
-    organization = get_organization_for_user(
-        user=user,
-        organization_id=organization_id,
-    )
-    account = get_connected_account_for_organization(
-        organization=organization,
-        social_account_id=social_account_id,
-    )
+    with startup_phase("organization_lookup", stage="request"):
+        organization = get_organization_for_user(
+            user=user,
+            organization_id=organization_id,
+        )
+    with startup_phase("connected_account_lookup", stage="request"), measure_operation("account_lookup"):
+        account = get_connected_account_for_organization(
+            organization=organization,
+            social_account_id=social_account_id,
+        )
     if account is None:
         # A mismatched, disconnected, deleted, or invalid account is
         # indistinguishable from an unknown account at this boundary.

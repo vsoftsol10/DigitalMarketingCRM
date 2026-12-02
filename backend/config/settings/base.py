@@ -1,5 +1,5 @@
 from pathlib import Path
-from decouple import config
+from decouple import AutoConfig
 from datetime import timedelta
 import dj_database_url
 from celery.schedules import crontab
@@ -7,6 +7,7 @@ from django.core.exceptions import ImproperlyConfigured
 from corsheaders.defaults import default_headers
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
+config = AutoConfig(search_path=BASE_DIR)
 
 SECRET_KEY = config("SECRET_KEY")
 
@@ -126,6 +127,7 @@ STORAGES = {
 
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
+    "apps.insights.performance.InsightsReadPerformanceMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -168,6 +170,18 @@ WSGI_APPLICATION = "config.wsgi.application"
 # }
 
 DATABASES = {"default": dj_database_url.config(default=config("DATABASE_URL"))}
+
+# Request-scoped timings for the Insights snapshot read endpoints. Disabled by default.
+INSIGHTS_PERFORMANCE_LOGGING = config(
+    "INSIGHTS_PERFORMANCE_LOGGING",
+    default=False,
+    cast=bool,
+)
+INSIGHTS_SYNC_PERFORMANCE_LOGGING = config(
+    "INSIGHTS_SYNC_PERFORMANCE_LOGGING",
+    default=False,
+    cast=bool,
+)
 
 AUTH_PASSWORD_VALIDATORS = [
     {
@@ -316,6 +330,19 @@ INSTAGRAM_GRAPH_REQUEST_INTERVAL_SECONDS = config(
     "INSTAGRAM_GRAPH_REQUEST_INTERVAL_SECONDS",
     default=1.0,
     cast=float,
+)
+
+# Distributed limits for per-media Insights HTTP requests. Reserve global
+# capacity across accounts while allowing two overlapping requests per account.
+INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT = config(
+    "INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT",
+    default=4,
+    cast=int,
+)
+INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT = config(
+    "INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT",
+    default=2,
+    cast=int,
 )
 
 # ============================================================
@@ -644,6 +671,10 @@ LOGGING = {
             "level": "ERROR",
             "filters": ["credential_redaction"],
         },
+        "insights_performance_console": {
+            "class": "logging.StreamHandler",
+            "level": "INFO",
+        },
     },
     "loggers": {
         "apps.integrations.meta.services": {
@@ -664,6 +695,21 @@ LOGGING = {
         "apps.reports.rendering": {
             "handlers": ["report_error_console"],
             "level": "ERROR",
+            "propagate": False,
+        },
+        "apps.insights.performance": {
+            "handlers": ["insights_performance_console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "apps.insights.sync_performance": {
+            "handlers": ["insights_performance_console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "apps.insights.sync_lifecycle": {
+            "handlers": ["insights_performance_console"],
+            "level": "INFO",
             "propagate": False,
         },
         "urllib3.connectionpool": {

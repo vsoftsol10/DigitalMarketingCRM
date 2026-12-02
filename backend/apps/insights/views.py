@@ -2,6 +2,7 @@ from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
+from django.utils import timezone
 
 from apps.common.pagination import StandardResultsSetPagination
 from apps.common.responses import success_response
@@ -11,6 +12,7 @@ from .serializers import (
     InsightsAccountSerializer,
     InsightsDateRangeQuerySerializer,
     InsightsOrganizationSerializer,
+    InsightsReportQuerySerializer,
     InsightsResponseSerializer,
     InsightsSnapshotMediaSerializer,
     InsightsSnapshotQuerySerializer,
@@ -24,11 +26,14 @@ from .services import (
 from .snapshot_read import (
     build_account_snapshot_read,
     build_content_snapshot_read,
+    build_insights_report_read,
     get_duration_slot_days,
     get_content_freshness,
 )
 from .models import InsightsSyncStatus
 from .orchestration import request_account_insights_sync
+from .performance import measure_operation
+from .sync_performance import instrument_sync_startup_request
 
 
 class InsightsOrganizationListAPIView(APIView):
@@ -54,7 +59,8 @@ class InsightsOrganizationAccountListAPIView(APIView):
             organization_id=organization_id,
             platform=request.query_params.get("platform"),
         )
-        data = InsightsAccountSerializer(accounts, many=True).data
+        with measure_operation("serializer_execution"):
+            data = InsightsAccountSerializer(accounts, many=True).data
         return success_response(
             data=data,
             message="Connected Insights accounts fetched successfully.",
@@ -114,10 +120,47 @@ class InsightsAccountSnapshotAPIView(APIView):
             until=query.validated_data["until"],
             duration_days=duration_days,
         )
-        payload["account"] = InsightsAccountSerializer(account).data
+        with measure_operation("serializer_execution"):
+            payload["account"] = InsightsAccountSerializer(account).data
         return success_response(
             data=payload,
             message="Persisted account Insights snapshot fetched successfully.",
+        )
+
+
+class InsightsAccountReportAPIView(APIView):
+    """Return account summary and chart aggregates from published snapshots."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, organization_id, social_account_id):
+        query = InsightsReportQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        organization, account = get_selected_account(
+            user=request.user,
+            organization_id=organization_id,
+            social_account_id=social_account_id,
+        )
+        filters = query.validated_data
+        if filters["platform"] != account.platform:
+            raise ValidationError({"platform": "platform must match the selected account."})
+        duration_days = get_duration_slot_days(
+            account=account,
+            since=filters["since"],
+            until=filters["until"],
+        )
+        payload = build_insights_report_read(
+            organization=organization,
+            account=account,
+            since=filters["since"],
+            until=filters["until"],
+            duration_days=duration_days,
+            viewer_timezone=filters.get("timezone"),
+        )
+        payload["account"] = InsightsAccountSerializer(account).data
+        return success_response(
+            data=payload,
+            message="Published Insights report fetched successfully.",
         )
 
 
@@ -151,8 +194,10 @@ class InsightsAccountSnapshotContentAPIView(APIView):
         )
         content_freshness = get_content_freshness(queryset=queryset, sync=sync)
         paginator = self.pagination_class()
-        page = paginator.paginate_queryset(queryset, request, view=self)
-        results = InsightsSnapshotMediaSerializer(page, many=True).data
+        with measure_operation("content_pagination"):
+            page = paginator.paginate_queryset(queryset, request, view=self)
+        with measure_operation("serializer_execution"):
+            results = InsightsSnapshotMediaSerializer(page, many=True).data
         page_info = {
             "page": paginator.page.number,
             "page_size": paginator.get_page_size(request),
@@ -195,7 +240,9 @@ class InsightsAccountSyncAPIView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @instrument_sync_startup_request
     def post(self, request, organization_id, social_account_id):
+        request_received_at = timezone.now().isoformat()
         serializer = InsightsSyncRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         filters = serializer.validated_data
@@ -212,6 +259,7 @@ class InsightsAccountSyncAPIView(APIView):
             since=filters["since"],
             until=filters["until"],
             force_refresh=filters["force_refresh"],
+            request_received_at=request_received_at,
         )
         data = {
             "organization_id": organization.organization_id,

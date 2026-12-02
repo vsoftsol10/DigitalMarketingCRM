@@ -118,6 +118,21 @@ class InsightsSnapshotQuerySerializer(serializers.Serializer):
         return attrs
 
 
+class InsightsReportQuerySerializer(InsightsSnapshotQuerySerializer):
+    """Snapshot filters plus the viewer timezone used for daily chart buckets."""
+
+    timezone = serializers.CharField(required=False, allow_blank=False, max_length=64)
+
+    def validate_timezone(self, value):
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise serializers.ValidationError("A valid IANA timezone is required.")
+        return value
+
+
 class InsightsSyncRequestSerializer(serializers.Serializer):
     """Validated filters for explicitly requesting a persisted sync."""
 

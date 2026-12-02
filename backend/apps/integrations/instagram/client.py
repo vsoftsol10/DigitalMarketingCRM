@@ -18,6 +18,11 @@ from .exceptions import (
     InstagramAPIError,
     InstagramOAuthConfigurationError,
 )
+from apps.insights.sync_performance import (
+    classify_provider_failure,
+    emit_meta_request,
+    request_operation,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -350,26 +355,40 @@ return slot_ms - now_ms
         )
         response = None
         request_started = time.monotonic()
+        parse_started = None
+        failure_category = None
         try:
-            response = requests.get(
-                f"{INSTAGRAM_GRAPH_BASE_URL}/{INSTAGRAM_GRAPH_API_VERSION}/{path.lstrip('/')}",
-                params={**(params or {}), "access_token": access_token},
-                timeout=self.timeout,
-            )
-        finally:
-            self.last_http_duration_seconds = time.monotonic() - request_started
-            self.last_http_status_code = getattr(response, "status_code", None)
-            # Per-media logs would be noisy; Insights aggregates these timings
-            # at batch level. A page request is infrequent and useful alone.
-            if operation != "instagram_media_insights":
-                logger.debug(
-                    "INSIGHTS_INSTAGRAM_HTTP operation=%s duration_seconds=%.6f http_status=%s",
-                    operation,
-                    self.last_http_duration_seconds,
-                    self.last_http_status_code or "unavailable",
+            try:
+                response = requests.get(
+                    f"{INSTAGRAM_GRAPH_BASE_URL}/{INSTAGRAM_GRAPH_API_VERSION}/{path.lstrip('/')}",
+                    params={**(params or {}), "access_token": access_token},
+                    timeout=self.timeout,
                 )
-        parse_started = time.monotonic()
-        try:
+            finally:
+                self.last_http_duration_seconds = time.monotonic() - request_started
+                self.last_http_status_code = getattr(response, "status_code", None)
+                # Per-media logs are aggregated in the durable sync events.
+                if operation != "instagram_media_insights":
+                    logger.debug(
+                        "INSIGHTS_INSTAGRAM_HTTP operation=%s duration_seconds=%.6f http_status=%s",
+                        operation,
+                        self.last_http_duration_seconds,
+                        self.last_http_status_code or "unavailable",
+                    )
+            parse_started = time.monotonic()
             return self._handle_response(response, operation="Instagram content publishing")
+        except Exception as exc:
+            failure_category = classify_provider_failure(exc)
+            raise
         finally:
-            self.last_response_parse_duration_seconds = time.monotonic() - parse_started
+            if parse_started is not None:
+                self.last_response_parse_duration_seconds = time.monotonic() - parse_started
+            emit_meta_request(
+                provider="instagram",
+                operation=request_operation(path, params, provider="instagram"),
+                method="GET",
+                duration_seconds=self.last_http_duration_seconds,
+                response_status=self.last_http_status_code,
+                pacing_wait_seconds=self.last_pacer_wait_seconds,
+                failure_category=failure_category,
+            )

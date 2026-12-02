@@ -1,8 +1,12 @@
 from datetime import date, datetime, timedelta, timezone as datetime_timezone
+import json
+import time
 from unittest.mock import patch
 
+from django.db import connection
 from django.urls import reverse
 from django.utils import timezone
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APITestCase
 
 from apps.accounts.models import User
@@ -55,6 +59,10 @@ class InsightsSnapshotReadAPITests(APITestCase):
         )
         self.content_url = reverse(
             "insights-account-snapshot-content",
+            kwargs={"organization_id": self.organization.organization_id, "social_account_id": self.account.id},
+        )
+        self.report_url = reverse(
+            "insights-account-report",
             kwargs={"organization_id": self.organization.organization_id, "social_account_id": self.account.id},
         )
         self.params = {
@@ -177,6 +185,235 @@ class InsightsSnapshotReadAPITests(APITestCase):
             metrics={"likes": {"value": value, "availability": "available", "reason": ""}},
             fetched_at=fetched_at or timezone.now(),
         )
+
+    def report(self, *, url=None, **params):
+        return self.client.get(url or self.report_url, {**self.params, **params})
+
+    def test_report_aggregates_only_published_rows_and_keeps_snapshot_version_coherent(self):
+        state, snapshot, _ = self.make_published_version(metrics_value=99)
+        snapshot.metrics = {
+            "followers": {"value": 99, "availability": "available", "reason": ""},
+            "reach": {"value": 120, "availability": "available", "reason": ""},
+        }
+        snapshot.save(update_fields=("metrics", "updated_at"))
+        self.make_content_item(
+            state,
+            "published-report-a",
+            published_at=datetime(2026, 9, 10, 23, 30, tzinfo=datetime_timezone.utc),
+            value=0,
+        )
+        item = InsightsContentSnapshotItem.objects.get(
+            sync_state=state,
+            provider_media_id="published-report-a",
+        )
+        item.metrics = {
+            "reach": {"value": 0, "availability": "available"},
+            "engagement": {"value": 3, "availability": "available"},
+            "likes": {"value": 1, "availability": "available"},
+            "comments": {"value": 1, "availability": "available"},
+            "shares": {"value": 1, "availability": "available"},
+        }
+        item.save(update_fields=("metrics", "updated_at"))
+        self.make_content_item(
+            state,
+            "outside-published-range",
+            published_at=datetime(2026, 7, 10, tzinfo=datetime_timezone.utc),
+            value=900,
+        )
+        unpublished = self.make_state(InsightsSyncStatus.COMPLETE)
+        self.make_content_item(unpublished, "must-not-be-in-report", value=999)
+
+        with patch("apps.insights.services.fetch_provider_insights") as provider_call:
+            response = self.report(timezone="Asia/Kolkata")
+
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+        self.assertEqual(data["account_summary"]["metrics"]["reach"]["value"], 120)
+        self.assertEqual(data["published_snapshot"]["version_id"], str(state.id))
+        self.assertEqual(data["published_snapshot"]["account_version_id"], str(state.id))
+        self.assertEqual(data["published_snapshot"]["content_version_id"], str(state.id))
+        self.assertTrue(data["published_snapshot"]["consistent"])
+        report_day = next(point for point in data["post_performance"]["data"] if point["posts"])
+        self.assertEqual(report_day["date"], "2026-09-11")
+        self.assertEqual(report_day["metrics"]["reach"], 0)
+        self.assertEqual(report_day["metrics"]["engagement"], 3)
+        self.assertEqual(data["engagement_breakdown"]["likes"]["value"], 1)
+        self.assertEqual(data["content_by_media_type"], {"IMAGE": 1})
+        self.assertEqual(data["freshness"]["content"]["media_count"], 2)
+        self.assertIsNone(data["best_time_to_post"])
+        self.assertNotIn("must-not-be-in-report", str(data))
+        provider_call.assert_not_called()
+
+    def test_report_preserves_missing_metrics_as_null_and_zero_as_available(self):
+        state, _, _ = self.make_published_version(metrics_value=0)
+        item = self.make_content_item(state, "zero-metric")
+        item.metrics = {
+            "reach": {"value": 0, "availability": "available"},
+            "engagement": {"value": None, "availability": "unavailable"},
+        }
+        item.save(update_fields=("metrics", "updated_at"))
+
+        response = self.report()
+
+        self.assertEqual(response.status_code, 200)
+        point = next(value for value in response.data["data"]["post_performance"]["data"] if value["posts"])
+        self.assertEqual(point["metrics"]["reach"], 0)
+        self.assertIsNone(point["metrics"]["engagement"])
+
+    def test_report_returns_empty_chart_for_missing_or_empty_published_content(self):
+        missing = self.report().data["data"]
+        self.assertEqual(missing["post_performance"]["availability"], "unavailable")
+        self.assertEqual(missing["post_performance"]["data"], [])
+        self.assertIsNone(missing["account_summary"]["metrics"])
+
+        self.make_published_version(metrics_value=7)
+        empty = self.report().data["data"]
+        self.assertEqual(empty["post_performance"]["availability"], "available")
+        self.assertEqual(empty["post_performance"]["reason"], "no_media_in_range")
+        self.assertEqual(len(empty["post_performance"]["data"]), 30)
+        self.assertTrue(all(point["posts"] == 0 for point in empty["post_performance"]["data"]))
+
+    def test_report_keeps_previous_published_version_visible_during_active_sync(self):
+        previous, _, slot = self.make_published_version(metrics_value=17)
+        self.make_content_item(previous, "previous-visible")
+        active = self.make_state(
+            InsightsSyncStatus.QUEUED,
+            account_status=InsightsSyncStatus.QUEUED,
+            content_status=InsightsSyncStatus.QUEUED,
+        )
+        slot.active_sync_state = active
+        slot.save(update_fields=("active_sync_state", "updated_at"))
+
+        response = self.report()
+
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+        self.assertEqual(data["published_snapshot"]["version_id"], str(previous.id))
+        self.assertEqual(data["freshness"]["active_sync"]["sync_state_id"], str(active.id))
+        self.assertEqual(data["account_summary"]["metrics"]["followers"]["value"], 17)
+        self.assertEqual(data["freshness"]["content"]["media_count"], 1)
+
+    def test_report_does_not_mix_independently_published_account_and_content_versions(self):
+        account_state, _, slot = self.make_published_version(metrics_value=21)
+        content_state = self.make_state(
+            InsightsSyncStatus.COMPLETE,
+            account_status=InsightsSyncStatus.FAILED,
+            content_status=InsightsSyncStatus.COMPLETE,
+        )
+        self.make_content_item(content_state, "newer-content")
+        slot.published_content_sync_state = content_state
+        slot.save(update_fields=("published_content_sync_state", "updated_at"))
+
+        response = self.report()
+
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+        self.assertEqual(data["published_snapshot"]["account_version_id"], str(account_state.id))
+        self.assertEqual(data["published_snapshot"]["content_version_id"], str(content_state.id))
+        self.assertFalse(data["published_snapshot"]["consistent"])
+        self.assertEqual(data["account_summary"]["reason"], "snapshot_version_mismatch")
+        self.assertIsNone(data["account_summary"]["metrics"])
+
+    def test_report_enforces_authentication_and_organization_account_scope(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.report().status_code, 401)
+        self.client.force_authenticate(self.owner)
+        foreign_url = reverse("insights-account-report", kwargs={
+            "organization_id": self.organization.organization_id,
+            "social_account_id": self.other_account.id,
+        })
+        self.assertEqual(self.report(url=foreign_url).status_code, 404)
+        self.client.force_authenticate(self.other_owner)
+        self.assertEqual(self.report().status_code, 404)
+
+    def test_report_validates_timezone_and_platform_duration(self):
+        self.assertEqual(self.report(timezone="Mars/Olympus").status_code, 400)
+        self.assertEqual(self.report(platform=SocialPlatform.FACEBOOK).status_code, 400)
+
+    def test_report_read_performance_scales_without_page_request_fanout(self):
+        measurements = []
+        captured_query_counts = []
+        for item_count in (34, 100, 500):
+            account = self.make_account(
+                self.organization,
+                provider_id=f"report-benchmark-{item_count}",
+            )
+            state = InsightsSyncState.objects.create(
+                social_account=account,
+                since=self.since,
+                until=self.until,
+                api_version="v26.0",
+                status=InsightsSyncStatus.COMPLETE,
+                account_status=InsightsSyncStatus.COMPLETE,
+                content_status=InsightsSyncStatus.COMPLETE,
+                items_discovered=item_count,
+                items_processed=item_count,
+                items_total=item_count,
+                account_completed_at=timezone.now(),
+                content_completed_at=timezone.now(),
+            )
+            InsightsAccountSnapshot.objects.create(
+                social_account=account,
+                since=self.since,
+                until=self.until,
+                api_version=state.api_version,
+                sync_state=state,
+                metrics={"followers": {"value": 10, "availability": "available"}},
+                follower_growth={"availability": "unavailable", "points": []},
+                fetched_at=timezone.now(),
+            )
+            InsightsSnapshotSlot.objects.create(
+                social_account=account,
+                duration_days=30,
+                published_account_sync_state=state,
+                published_content_sync_state=state,
+            )
+            published_at = datetime(2026, 9, 1, 12, tzinfo=datetime_timezone.utc)
+            InsightsContentSnapshotItem.objects.bulk_create([
+                InsightsContentSnapshotItem(
+                    sync_state=state,
+                    provider_media_id=f"benchmark-{item_count}-{index}",
+                    media_type="IMAGE" if index % 2 == 0 else "VIDEO",
+                    caption="excluded from report query",
+                    permalink="",
+                    published_at=published_at + timedelta(days=index % 25),
+                    api_version=state.api_version,
+                    metrics={
+                        "reach": {"value": index, "availability": "available"},
+                        "engagement": {"value": index * 2, "availability": "available"},
+                        "likes": {"value": index, "availability": "available"},
+                        "comments": {"value": 1, "availability": "available"},
+                        "shares": {"value": 0, "availability": "available"},
+                    },
+                    fetched_at=timezone.now(),
+                )
+                for index in range(item_count)
+            ])
+            url = reverse("insights-account-report", kwargs={
+                "organization_id": self.organization.organization_id,
+                "social_account_id": account.id,
+            })
+            started = time.perf_counter()
+            with CaptureQueriesContext(connection) as captured:
+                response = self.client.get(url, self.params)
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            sql_time_ms = sum(float(query["time"]) * 1000 for query in captured.captured_queries)
+            captured_query_counts.append(len(captured.captured_queries))
+            measurements.append({
+                "items": item_count,
+                "old_chart_page_requests": (item_count + 9) // 10,
+                "new_report_requests": 1,
+                "sql_query_count": len(captured.captured_queries),
+                "sql_time_ms": round(sql_time_ms, 3),
+                "request_time_ms": round(elapsed_ms, 3),
+                "payload_bytes": len(response.content),
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data["data"]["freshness"]["content"]["media_count"], item_count)
+            self.assertEqual(len(response.data["data"]["post_performance"]["data"]), 30)
+
+        self.assertEqual(len(set(captured_query_counts)), 1)
+        print(f"INSIGHTS_REPORT_BENCHMARK {json.dumps(measurements, sort_keys=True)}")
 
     def test_requires_authentication(self):
         self.client.force_authenticate(None)

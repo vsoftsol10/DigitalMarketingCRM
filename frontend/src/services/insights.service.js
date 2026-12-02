@@ -34,6 +34,17 @@ const insightsService = {
     ));
   },
 
+  async getReport(organizationId, accountId, { since, until, platform, timezone, signal } = {}) {
+    if (!organizationId || !accountId) {
+      throw new Error("Organization and account IDs are required.");
+    }
+
+    return unwrap(await api.get(
+      `/insights/organizations/${organizationId}/accounts/${accountId}/report/`,
+      { params: { since, until, platform, timezone }, signal },
+    ));
+  },
+
   async getContentSnapshot(organizationId, accountId, { since, until, platform, page = 1, signal } = {}) {
     if (!organizationId || !accountId) {
       throw new Error("Organization and account IDs are required.");

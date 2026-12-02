@@ -1,12 +1,16 @@
 import json
 import logging
-from datetime import date, timedelta
+import threading
+import time
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import requests
 from django.db import IntegrityError, connection, transaction
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.urls import reverse
 from rest_framework.exceptions import ValidationError
@@ -150,7 +154,107 @@ class FacebookContentDiagnosticLogTests(SimpleTestCase):
         self.assertIn("meta_error_message=null", rendered)
 
 
+class InsightsTaskClaimArgumentTests(SimpleTestCase):
+    def test_account_task_passes_sync_state_id_to_claim(self):
+        from .tasks import sync_account_insights_task
+
+        with patch("apps.insights.tasks.claim_stage_work", return_value=None) as claim_stage:
+            result = sync_account_insights_task.run(
+                work_id="work-id",
+                generation=3,
+                sync_state_id="state-id",
+            )
+
+        self.assertEqual(result, {"status": "not_claimed"})
+        self.assertEqual(claim_stage.call_args.kwargs["sync_state_id"], "state-id")
+
+    def test_content_task_passes_sync_state_id_to_claim(self):
+        from .tasks import sync_instagram_content_batch_task
+
+        with patch("apps.insights.tasks.claim_stage_work", return_value=None) as claim_stage:
+            result = sync_instagram_content_batch_task.run(
+                work_id="work-id",
+                generation=3,
+                sync_state_id="state-id",
+                stage="content",
+            )
+
+        self.assertEqual(result, {"status": "not_claimed"})
+        self.assertEqual(claim_stage.call_args.kwargs["sync_state_id"], "state-id")
+
+
 class InsightsContentInstrumentationTests(SimpleTestCase):
+    def test_instagram_client_renews_lease_during_long_provider_request(self):
+        from .sync_service import _HeartbeatInstagramClient
+
+        underlying = SimpleNamespace(
+            graph_get=Mock(side_effect=lambda *args, **kwargs: time.sleep(1.1) or {"ok": True})
+        )
+        client = _HeartbeatInstagramClient(underlying, {"work_id": "work", "generation": 1})
+        with (
+            patch("apps.insights.sync_service.INSIGHTS_WORK_HEARTBEAT_INTERVAL_SECONDS", 1),
+            patch("apps.insights.sync_service.heartbeat_stage_work") as heartbeat,
+        ):
+            result = client.graph_get("media/insights", access_token="test-token")
+
+        self.assertEqual(result, {"ok": True})
+        self.assertGreaterEqual(heartbeat.call_count, 2)
+        self.assertEqual(client.heartbeat_stats()["heartbeat_count"], heartbeat.call_count)
+
+    def test_instagram_client_uses_one_due_heartbeat_for_multiple_short_requests(self):
+        from .sync_service import _HeartbeatInstagramClient
+
+        underlying = SimpleNamespace(graph_get=Mock(return_value={"ok": True}))
+        client = _HeartbeatInstagramClient(underlying, {"work_id": "work", "generation": 1})
+        with (
+            patch("apps.insights.sync_service.INSIGHTS_WORK_HEARTBEAT_INTERVAL_SECONDS", 60),
+            patch("apps.insights.sync_service.heartbeat_stage_work") as heartbeat,
+        ):
+            client.graph_get("one", access_token="test-token")
+            client.graph_get("two", access_token="test-token")
+
+        heartbeat.assert_called_once()
+
+    def test_parallel_provider_calls_share_one_lease_heartbeat_coordinator(self):
+        from .sync_service import _HeartbeatInstagramClient, _LeaseHeartbeatCoordinator
+
+        coordinator = _LeaseHeartbeatCoordinator({"work_id": "work", "generation": 1})
+        renew_loop = Mock(wraps=coordinator._renew_during_group)
+        coordinator._renew_during_group = renew_loop
+        clients = [
+            _HeartbeatInstagramClient(
+                SimpleNamespace(graph_get=Mock(side_effect=lambda *args, **kwargs: time.sleep(0.05) or {"ok": True})),
+                {"work_id": "work", "generation": 1},
+                heartbeat=coordinator,
+            )
+            for _ in range(2)
+        ]
+        with patch("apps.insights.sync_service.heartbeat_stage_work") as heartbeat:
+            threads = [
+                threading.Thread(target=client.graph_get, args=("media/insights",), kwargs={"access_token": "safe"})
+                for client in clients
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        heartbeat.assert_called_once()
+        renew_loop.assert_called_once()
+
+    def test_instagram_client_does_not_return_provider_result_after_lost_lease(self):
+        from .sync_service import _HeartbeatInstagramClient
+
+        underlying = SimpleNamespace(graph_get=Mock(return_value={"ok": True}))
+        client = _HeartbeatInstagramClient(underlying, {"work_id": "work", "generation": 1})
+        with patch(
+            "apps.insights.sync_service.heartbeat_stage_work",
+            side_effect=RuntimeError("stale claim"),
+        ), self.assertRaisesRegex(RuntimeError, "stale claim"):
+            client.graph_get("media/insights", access_token="test-token")
+
+        underlying.graph_get.assert_not_called()
+
     @patch("apps.integrations.instagram.client.requests.get")
     def test_instagram_http_timing_log_is_sanitized_and_response_is_unchanged(self, get):
         from apps.integrations.instagram.client import InstagramAPIClient
@@ -158,6 +262,7 @@ class InsightsContentInstrumentationTests(SimpleTestCase):
         client = InstagramAPIClient.__new__(InstagramAPIClient)
         client.timeout = 10
         client._pace_graph_request = Mock()
+        client.last_pacer_wait_seconds = 0.0
         expected_response = {"data": [{"name": "reach", "values": [{"value": 7}]}]}
         response = Mock(status_code=200)
         client._handle_response = Mock(return_value=expected_response)
@@ -1603,7 +1708,17 @@ class FacebookAccountSnapshotSyncTests(TestCase):
         ) as dispatch:
             self.assertTrue(dispatch_stage_work(self.content_work.id))
         dispatch.assert_called_once_with(
-            kwargs={"work_id": str(self.content_work.id), "generation": 1},
+            kwargs={
+                "work_id": str(self.content_work.id),
+                "generation": 1,
+                "sync_state_id": str(self.state.id),
+                "stage": "content",
+                "dispatched_at": ANY,
+                "dispatch_attempt": 1,
+                "batch_number": ANY,
+                "handoff_count": ANY,
+            },
+            task_id=ANY,
         )
         self.content_work.refresh_from_db()
         self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.DISPATCHED)
@@ -1627,7 +1742,17 @@ class FacebookAccountSnapshotSyncTests(TestCase):
             self.assertTrue(dispatch_stage_work(self.work.id))
 
         account_dispatch.assert_called_once_with(
-            kwargs={"work_id": str(self.work.id), "generation": 1},
+            kwargs={
+                "work_id": str(self.work.id),
+                "generation": 1,
+                "sync_state_id": str(self.state.id),
+                "stage": "account",
+                "dispatched_at": ANY,
+                "dispatch_attempt": 1,
+                "batch_number": None,
+                "handoff_count": ANY,
+            },
+            task_id=ANY,
         )
         content_dispatch.assert_not_called()
         self.work.refresh_from_db()
@@ -1637,7 +1762,7 @@ class FacebookAccountSnapshotSyncTests(TestCase):
         self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.PENDING)
 
 
-class FacebookContentSyncTests(TestCase):
+class FacebookContentSyncTests(TransactionTestCase):
     since = date(2026, 9, 1)
     until = date(2026, 9, 30)
 
@@ -2064,12 +2189,15 @@ class FacebookContentSyncTests(TestCase):
         self.content_work.save(update_fields=("status", "updated_at"))
 
         with patch("apps.insights.sync_service._dispatch_sync_tasks") as dispatch:
-            with self.captureOnCommitCallbacks(execute=True):
+            with transaction.atomic():
                 request_insights_sync(
                     social_account_id=self.account.id,
                     since=self.since,
                     until=self.until,
                 )
+                dispatch.assert_not_called()
+            # TransactionTestCase commits the outer transaction normally, so
+            # on_commit must dispatch only after this boundary is crossed.
         dispatch.assert_called_once()
         self.state.refresh_from_db()
         self.content_work.refresh_from_db()
@@ -2175,6 +2303,88 @@ class FacebookContentSyncTests(TestCase):
         self.assertEqual(first.metrics["reach"]["reason"], "rate_limited")
         second = InsightsMediaSnapshot.objects.get(provider_media_id="next-post")
         self.assertEqual(second.metrics["reach"]["availability"], "unavailable")
+
+    @override_settings(
+        INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=4,
+        INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=2,
+    )
+    def test_multiple_facebook_failures_recover_without_skipping_posts(self):
+        self.client.get.return_value = self.page([
+            self.post(f"post-{number}") for number in range(5)
+        ])
+        fourth_request_started = threading.Event()
+        call_counts = {}
+        calls_lock = threading.Lock()
+
+        def provider_response(path, **_kwargs):
+            media_id = path.strip("/").split("/")[0]
+            with calls_lock:
+                call_counts[media_id] = call_counts.get(media_id, 0) + 1
+                attempt = call_counts[media_id]
+            if media_id == "post-1" and attempt == 1:
+                if not fourth_request_started.wait(timeout=5):
+                    raise AssertionError("later in-flight request did not start")
+                raise MetaAPIError("temporary failure", status_code=503)
+            if media_id == "post-3" and attempt == 1:
+                fourth_request_started.set()
+                raise MetaAPIError("temporary failure", status_code=503)
+            return self.complete_post_insights()
+
+        self.post_insights_response = provider_response
+
+        first = self.run_content_task()
+        self.assertEqual(first["status"], "retrying")
+        self.state.refresh_from_db()
+        self.content_work.refresh_from_db()
+        self.assertEqual(self.state.checkpoint["offset"], 1)
+        self.assertEqual(self.state.checkpoint["completed_offsets"], [2])
+        self.assertEqual(self.state.items_processed, 2)
+        self.assertEqual(self.content_work.provider_retry_count, 1)
+
+        # Retry handling persisted a future next_attempt_at and returned the
+        # work to PENDING. Simulate the retry becoming due, then use the normal
+        # reconciler/dispatcher transition before executing the next task.
+        from .sync_service import reconcile_insights_sync_work
+        from .tasks import sync_instagram_content_batch_task
+
+        self.content_work.next_attempt_at = timezone.now() - timedelta(seconds=1)
+        self.content_work.save(update_fields=("next_attempt_at", "updated_at"))
+        with patch.object(
+            sync_instagram_content_batch_task,
+            "apply_async",
+            return_value=SimpleNamespace(id="facebook-content-retry"),
+        ) as retry_dispatch:
+            reconciliation = reconcile_insights_sync_work()
+            self.assertEqual(reconciliation["published"], 1)
+            retry_dispatch.assert_called_once()
+        self.content_work.refresh_from_db()
+        self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.DISPATCHED)
+
+        second = self.run_content_task()
+
+        self.assertEqual(second["content_status"], InsightsSyncStatus.COMPLETE)
+        self.assertEqual(call_counts, {
+            "post-0": 1,
+            "post-1": 2,
+            "post-2": 1,
+            "post-3": 2,
+            "post-4": 1,
+        })
+        post_page_calls = [
+            call_item for call_item in self.client.get.call_args_list
+            if call_item.args[0].endswith("/posts")
+        ]
+        self.assertEqual(len(post_page_calls), 1)
+        self.assertEqual(
+            set(InsightsMediaSnapshot.objects.filter(
+                social_account=self.account,
+            ).values_list("provider_media_id", flat=True)),
+            {f"post-{number}" for number in range(5)},
+        )
+        self.state.refresh_from_db()
+        self.assertEqual(self.state.items_processed, 5)
+        self.assertEqual(self.state.content_status, InsightsSyncStatus.COMPLETE)
+        self.assertEqual(self.state.checkpoint, {})
 
     def test_transient_post_error_keeps_checkpoint_and_retries_durably(self):
         self.client.get.return_value = self.page([self.post("transient-post")])
@@ -2293,11 +2503,12 @@ class FacebookContentSyncTests(TestCase):
         self.assertEqual(InsightsMediaSnapshot.objects.count(), 1)
 
 
-class InsightsSyncWorkflowTests(TestCase):
+class _InsightsSyncWorkflowTestFixtures:
     since = date(2026, 8, 27)
     until = date(2026, 9, 25)
 
     def setUp(self):
+        super().setUp()
         self.owner = User.objects.create_user(
             email="insights-sync-owner@example.com",
             first_name="Sync Owner",
@@ -2397,6 +2608,591 @@ class InsightsSyncWorkflowTests(TestCase):
             return {"status": "not_claimed"}
         return process_content_sync_batch(claim=claim)
 
+
+class InsightsSyncWorkflowTests(_InsightsSyncWorkflowTestFixtures, TransactionTestCase):
+
+    @patch("apps.insights.sync_service._instagram_graph_get")
+    def test_instagram_page_crossing_since_stops_and_finalizes_in_range_items(self, graph_get):
+        page = self.media_page(
+            ["in-range-media", "older-media"],
+            next_cursor="older-page-cursor",
+        )
+        page["data"][1]["timestamp"] = "2026-08-26T12:00:00+0000"
+        graph_get.side_effect = [page, self.metrics_response()]
+
+        result = self._process_content_batch()
+
+        self.state.refresh_from_db()
+        # self.assertEqual(result["content_status"], InsightsSyncStatus.COMPLETE)
+        self.assertEqual(result["status"], InsightsSyncStatus.COMPLETE)
+        self.assertEqual(self.state.items_discovered, 1)
+        self.assertEqual(self.state.items_processed, 1)
+        self.assertEqual(self.state.items_total, 1)
+        self.assertEqual(self.state.error_code, "")
+        self.assertEqual(self.state.checkpoint, {})
+        self.assertEqual(self.state.provider_cursor, "")
+        page_calls = [
+            call for call in graph_get.call_args_list
+            if call.args[1].endswith("/media")
+        ]
+        self.assertEqual(len(page_calls), 1)
+        self.assertEqual(
+            list(InsightsContentSnapshotItem.objects.filter(
+                sync_state=self.state, is_deleted=False,
+            ).values_list("provider_media_id", flat=True)),
+            ["in-range-media"],
+        )
+        self.assertEqual(
+            list(InsightsMediaSnapshot.objects.filter(
+                social_account=self.account, is_deleted=False,
+            ).values_list("provider_media_id", flat=True)),
+            ["in-range-media"],
+        )
+
+    def test_instagram_pinned_old_first_item_does_not_stop_pagination(self):
+        from .sync_service import _persist_media_page
+
+        page = self.media_page(
+            ["pinned-old-media", "in-range-media", "newer-in-range-media"],
+            next_cursor="next-page-cursor",
+        )
+        page["data"][0]["timestamp"] = "2020-01-01T12:00:00+0000"
+
+        eligible, next_cursor, has_more = _persist_media_page(
+            state=self.state,
+            account=self.account,
+            page=page,
+            since=self.since,
+            until=self.until,
+        )
+
+        self.assertEqual(eligible, ["in-range-media", "newer-in-range-media"])
+        self.assertEqual(next_cursor, "next-page-cursor")
+        self.assertTrue(has_more)
+        self.assertEqual(
+            list(InsightsContentSnapshotItem.objects.filter(
+                sync_state=self.state, is_deleted=False,
+            ).values_list("provider_media_id", flat=True)),
+            ["in-range-media", "newer-in-range-media"],
+        )
+        self.assertEqual(
+            list(InsightsMediaSnapshot.objects.filter(
+                social_account=self.account, is_deleted=False,
+            ).values_list("provider_media_id", flat=True)),
+            ["in-range-media", "newer-in-range-media"],
+        )
+
+    def test_instagram_page_newer_than_until_keeps_pagination(self):
+        from .sync_service import _persist_media_page
+
+        page = self.media_page(["future-media"], next_cursor="future-page-cursor")
+        page["data"][0]["timestamp"] = "2026-09-26T12:00:00+0000"
+
+        eligible, next_cursor, has_more = _persist_media_page(
+            state=self.state,
+            account=self.account,
+            page=page,
+            since=self.since,
+            until=self.until,
+        )
+
+        self.assertEqual(eligible, [])
+        self.assertEqual(next_cursor, "future-page-cursor")
+        self.assertTrue(has_more)
+        self.assertFalse(InsightsContentSnapshotItem.objects.exists())
+        self.assertFalse(InsightsMediaSnapshot.objects.exists())
+
+    def test_instagram_page_without_since_keeps_pagination(self):
+        from .sync_service import _persist_media_page
+
+        page = self.media_page(["old-media"], next_cursor="next-page-cursor")
+        page["data"][0]["timestamp"] = "2020-01-01T12:00:00+0000"
+
+        eligible, next_cursor, has_more = _persist_media_page(
+            state=self.state,
+            account=self.account,
+            page=page,
+            since=None,
+            until=None,
+        )
+
+        self.assertEqual(eligible, ["old-media"])
+        self.assertEqual(next_cursor, "next-page-cursor")
+        self.assertTrue(has_more)
+        self.assertTrue(InsightsContentSnapshotItem.objects.filter(
+            sync_state=self.state, provider_media_id="old-media", is_deleted=False,
+        ).exists())
+
+    def test_instagram_item_without_timestamp_does_not_stop_pagination(self):
+        from .sync_service import _persist_media_page
+
+        page = self.media_page(
+            ["in-range-media", "missing-timestamp-media"],
+            next_cursor="next-page-cursor",
+        )
+        page["data"][1].pop("timestamp")
+
+        eligible, next_cursor, has_more = _persist_media_page(
+            state=self.state,
+            account=self.account,
+            page=page,
+            since=self.since,
+            until=self.until,
+        )
+
+        self.assertEqual(eligible, ["in-range-media"])
+        self.assertEqual(next_cursor, "next-page-cursor")
+        self.assertTrue(has_more)
+        self.assertEqual(InsightsContentSnapshotItem.objects.count(), 1)
+        self.assertEqual(InsightsMediaSnapshot.objects.count(), 1)
+
+    def test_instagram_page_bulk_upsert_creates_one_pair_for_duplicate_media_ids(self):
+        from .sync_service import _InsightsSqlTimingCollector, _persist_media_page
+
+        page = self.media_page([
+            "duplicate-media", "interleaved-media", "duplicate-media",
+        ])
+        page["data"][0]["caption"] = "First caption"
+        page["data"][0]["like_count"] = 7
+        page["data"][1]["caption"] = "Interleaved caption"
+        page["data"][2]["caption"] = "Final caption"
+        page["data"][2]["like_count"] = 99
+
+        collector = _InsightsSqlTimingCollector()
+        with connection.execute_wrapper(collector):
+            eligible, next_cursor, has_more = _persist_media_page(
+                state=self.state,
+                account=self.account,
+                page=page,
+                since=self.since,
+                until=self.until,
+                timing_collector=collector,
+            )
+
+        self.assertEqual(
+            eligible,
+            ["duplicate-media", "interleaved-media", "duplicate-media"],
+        )
+        self.assertEqual(next_cursor, "")
+        self.assertFalse(has_more)
+        self.assertEqual(
+            InsightsContentSnapshotItem.objects.filter(
+                sync_state=self.state,
+                provider_media_id="duplicate-media",
+                is_deleted=False,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            InsightsMediaSnapshot.objects.filter(
+                social_account=self.account,
+                provider_media_id="duplicate-media",
+                is_deleted=False,
+            ).count(),
+            1,
+        )
+        content_item = InsightsContentSnapshotItem.objects.get(
+            sync_state=self.state,
+            provider_media_id="duplicate-media",
+            is_deleted=False,
+        )
+        media = InsightsMediaSnapshot.objects.get(
+            social_account=self.account,
+            provider_media_id="duplicate-media",
+            is_deleted=False,
+        )
+        self.assertEqual(content_item.caption, "Final caption")
+        self.assertEqual(media.caption, "Final caption")
+        self.assertEqual(content_item.metrics["likes"]["value"], 7)
+        self.assertEqual(media.metrics["likes"]["value"], 7)
+        self.assertIsNotNone(content_item.created_at)
+        self.assertIsNotNone(content_item.updated_at)
+        self.assertIsNotNone(media.created_at)
+        self.assertIsNotNone(media.updated_at)
+        self.assertLessEqual(collector.query_count(), 9)
+
+    def test_instagram_page_bulk_upsert_updates_existing_snapshot_metadata(self):
+        from .sync_service import _persist_media_page
+
+        _persist_media_page(
+            state=self.state,
+            account=self.account,
+            page=self.media_page(["metadata-update"]),
+            since=self.since,
+            until=self.until,
+        )
+        page = self.media_page(["metadata-update"])
+        page["data"][0]["caption"] = "Updated caption"
+        preserved_fetched_at = timezone.now() - timedelta(days=1)
+        media = InsightsMediaSnapshot.objects.get(
+            social_account=self.account,
+            provider_media_id="metadata-update",
+            is_deleted=False,
+        )
+        media.metrics = {"retained": {"value": 41}}
+        media.fetched_at = preserved_fetched_at
+        media.save(update_fields=("metrics", "fetched_at", "updated_at"))
+        content_item = InsightsContentSnapshotItem.objects.get(
+            sync_state=self.state,
+            provider_media_id="metadata-update",
+            is_deleted=False,
+        )
+        content_item.metrics = {"retained": {"value": 42}}
+        content_item.fetched_at = preserved_fetched_at
+        content_item.save(update_fields=("metrics", "fetched_at", "updated_at"))
+        media_created_at = media.created_at
+        content_created_at = content_item.created_at
+        media_updated_at = media.updated_at
+        content_updated_at = content_item.updated_at
+
+        _persist_media_page(
+            state=self.state,
+            account=self.account,
+            page=page,
+            since=self.since,
+            until=self.until,
+        )
+
+        content_item.refresh_from_db()
+        media.refresh_from_db()
+        self.assertEqual(content_item.caption, "Updated caption")
+        self.assertEqual(media.caption, "Updated caption")
+        self.assertGreater(content_item.updated_at, content_updated_at)
+        self.assertGreater(media.updated_at, media_updated_at)
+        self.assertEqual(content_item.created_at, content_created_at)
+        self.assertEqual(media.created_at, media_created_at)
+        self.assertEqual(content_item.metrics, {"retained": {"value": 42}})
+        self.assertEqual(media.metrics, {"retained": {"value": 41}})
+        self.assertEqual(content_item.fetched_at, preserved_fetched_at)
+        self.assertEqual(media.fetched_at, preserved_fetched_at)
+
+    def test_instagram_page_bulk_upsert_skips_unchanged_media_updates(self):
+        from .sync_service import _InsightsSqlTimingCollector, _persist_media_page
+
+        page = self.media_page(["unchanged-media"])
+        _persist_media_page(
+            state=self.state,
+            account=self.account,
+            page=page,
+            since=self.since,
+            until=self.until,
+        )
+        media = InsightsMediaSnapshot.objects.get(
+            social_account=self.account,
+            provider_media_id="unchanged-media",
+            is_deleted=False,
+        )
+        content_item = InsightsContentSnapshotItem.objects.get(
+            sync_state=self.state,
+            provider_media_id="unchanged-media",
+            is_deleted=False,
+        )
+        original_updated_at = media.updated_at
+        original_content_updated_at = content_item.updated_at
+        collector = _InsightsSqlTimingCollector()
+        with connection.execute_wrapper(collector):
+            _persist_media_page(
+                state=self.state,
+                account=self.account,
+                page=page,
+                since=self.since,
+                until=self.until,
+                timing_collector=collector,
+            )
+
+        summary = collector.snapshot()
+        media_sql = summary["sql"]["media_snapshot_persistence"]
+        content_sql = summary["sql"]["content_snapshot_persistence"]
+        self.assertEqual(media_sql.get("update_media", {}).get("count", 0), 0)
+        self.assertEqual(content_sql.get("update_content", {}).get("count", 0), 0)
+        self.assertLessEqual(summary["query_count"], 2)
+        media.refresh_from_db()
+        content_item.refresh_from_db()
+        self.assertEqual(media.updated_at, original_updated_at)
+        self.assertEqual(content_item.updated_at, original_content_updated_at)
+
+    def test_instagram_page_bulk_upsert_reconciles_concurrent_insert_conflicts(self):
+        from .sync_service import _persist_media_page
+
+        content_manager = InsightsContentSnapshotItem.objects
+        media_manager = InsightsMediaSnapshot.objects
+        content_fetched_at = timezone.now() - timedelta(days=2)
+        media_fetched_at = timezone.now() - timedelta(days=3)
+
+        def create_content_conflict(candidates, **kwargs):
+            self.assertTrue(kwargs.get("ignore_conflicts"))
+            for candidate in candidates:
+                content_manager.create(
+                    sync_state=candidate.sync_state,
+                    provider_media_id=candidate.provider_media_id,
+                    media_type=candidate.media_type,
+                    caption="Concurrent content caption",
+                    permalink=candidate.permalink,
+                    published_at=candidate.published_at,
+                    api_version=candidate.api_version,
+                    metrics={"concurrent": {"value": 51}},
+                    fetched_at=content_fetched_at,
+                )
+            return []
+
+        def create_media_conflict(candidates, **kwargs):
+            self.assertTrue(kwargs.get("ignore_conflicts"))
+            for candidate in candidates:
+                media_manager.create(
+                    social_account=candidate.social_account,
+                    provider_media_id=candidate.provider_media_id,
+                    media_type=candidate.media_type,
+                    caption="Concurrent media caption",
+                    permalink=candidate.permalink,
+                    published_at=candidate.published_at,
+                    api_version=candidate.api_version,
+                    metrics={"concurrent": {"value": 52}},
+                    fetched_at=media_fetched_at,
+                )
+            return []
+
+        with (
+            patch.object(content_manager, "bulk_create", side_effect=create_content_conflict),
+            patch.object(media_manager, "bulk_create", side_effect=create_media_conflict),
+        ):
+            _persist_media_page(
+                state=self.state,
+                account=self.account,
+                page=self.media_page(["conflicting-media"]),
+                since=self.since,
+                until=self.until,
+            )
+
+        content_item = InsightsContentSnapshotItem.objects.get(
+            sync_state=self.state,
+            provider_media_id="conflicting-media",
+            is_deleted=False,
+        )
+        media = InsightsMediaSnapshot.objects.get(
+            social_account=self.account,
+            provider_media_id="conflicting-media",
+            is_deleted=False,
+        )
+        self.assertEqual(content_item.caption, "")
+        self.assertEqual(media.caption, "")
+        self.assertEqual(content_item.metrics, {"concurrent": {"value": 51}})
+        self.assertEqual(media.metrics, {"concurrent": {"value": 52}})
+        self.assertEqual(content_item.fetched_at, content_fetched_at)
+        self.assertEqual(media.fetched_at, media_fetched_at)
+
+    def test_instagram_page_bulk_upsert_missing_refetch_row_rolls_back(self):
+        from .sync_service import _fenced_stage_transaction, _persist_media_page, claim_stage_work
+
+        self.content_work.status = InsightsSyncWorkStatus.PUBLISHING
+        self.content_work.save(update_fields=("status", "updated_at"))
+        claim = claim_stage_work(
+            work_id=self.content_work.id,
+            generation=self.content_work.generation,
+        )
+        self.assertIsNotNone(claim)
+        self.state.checkpoint = {"stable_checkpoint": "before"}
+        self.state.items_discovered = 4
+        self.state.save(update_fields=("checkpoint", "items_discovered", "updated_at"))
+
+        with self.assertRaisesRegex(IntegrityError, "Media snapshot page persistence"):
+            with _fenced_stage_transaction(**claim) as (locked, _work):
+                locked.checkpoint = {"stable_checkpoint": "tentative"}
+                locked.items_discovered = 5
+                locked.save(update_fields=("checkpoint", "items_discovered", "updated_at"))
+                with patch.object(InsightsMediaSnapshot.objects, "bulk_create", return_value=[]):
+                    _persist_media_page(
+                        state=locked,
+                        account=self.account,
+                        page=self.media_page(["missing-refetch-media"]),
+                        since=self.since,
+                        until=self.until,
+                    )
+
+        self.assertFalse(
+            InsightsContentSnapshotItem.objects.filter(
+                sync_state=self.state,
+                provider_media_id="missing-refetch-media",
+                is_deleted=False,
+            ).exists(),
+        )
+        self.assertFalse(
+            InsightsMediaSnapshot.objects.filter(
+                social_account=self.account,
+                provider_media_id="missing-refetch-media",
+                is_deleted=False,
+            ).exists(),
+        )
+        self.state.refresh_from_db()
+        self.assertEqual(self.state.checkpoint, {"stable_checkpoint": "before"})
+        self.assertEqual(self.state.items_discovered, 4)
+
+    def test_instagram_page_bulk_upsert_unexpected_content_update_count_rolls_back(self):
+        self._assert_instagram_page_bulk_update_count_mismatch_rolls_back(
+            InsightsContentSnapshotItem,
+            "content-update-count-mismatch",
+        )
+
+    def test_instagram_page_bulk_upsert_unexpected_media_update_count_rolls_back(self):
+        self._assert_instagram_page_bulk_update_count_mismatch_rolls_back(
+            InsightsMediaSnapshot,
+            "media-update-count-mismatch",
+        )
+
+    def _assert_instagram_page_bulk_update_count_mismatch_rolls_back(self, model, media_id):
+        from .sync_service import _persist_media_page
+
+        page = self.media_page([media_id])
+        _persist_media_page(
+            state=self.state,
+            account=self.account,
+            page=page,
+            since=self.since,
+            until=self.until,
+        )
+        original_caption = InsightsMediaSnapshot.objects.get(
+            social_account=self.account,
+            provider_media_id=media_id,
+            is_deleted=False,
+        ).caption
+        page["data"][0]["caption"] = "Changed before mismatch"
+        manager = model.objects
+        original_bulk_update = manager.bulk_update
+
+        def update_then_report_mismatch(objects, fields, **kwargs):
+            updated = original_bulk_update(objects, fields, **kwargs)
+            return max(0, updated - 1)
+
+        original_checkpoint = {"stable_checkpoint": media_id}
+        self.state.checkpoint = original_checkpoint
+        self.state.save(update_fields=("checkpoint", "updated_at"))
+        with self.assertRaisesRegex(IntegrityError, "snapshot page persistence updated"):
+            with transaction.atomic():
+                self.state.checkpoint = {"tentative_checkpoint": media_id}
+                self.state.save(update_fields=("checkpoint", "updated_at"))
+                with patch.object(
+                    manager,
+                    "bulk_update",
+                    side_effect=update_then_report_mismatch,
+                ):
+                    _persist_media_page(
+                        state=self.state,
+                        account=self.account,
+                        page=page,
+                        since=self.since,
+                        until=self.until,
+                    )
+
+        self.state.refresh_from_db()
+        media = InsightsMediaSnapshot.objects.get(
+            social_account=self.account,
+            provider_media_id=media_id,
+            is_deleted=False,
+        )
+        content_item = InsightsContentSnapshotItem.objects.get(
+            sync_state=self.state,
+            provider_media_id=media_id,
+            is_deleted=False,
+        )
+        self.assertEqual(self.state.checkpoint, original_checkpoint)
+        self.assertEqual(media.caption, original_caption)
+        self.assertEqual(content_item.caption, original_caption)
+
+    def test_instagram_page_bulk_upsert_replaces_soft_deleted_rows_with_live_rows(self):
+        from .sync_service import _persist_media_page
+
+        deleted_content = InsightsContentSnapshotItem.objects.create(
+            sync_state=self.state,
+            provider_media_id="soft-deleted-media",
+            api_version=self.state.api_version,
+            metrics={"retained": True},
+            is_deleted=True,
+        )
+        deleted_media = InsightsMediaSnapshot.objects.create(
+            social_account=self.account,
+            provider_media_id="soft-deleted-media",
+            api_version="v26.0",
+            metrics={"retained": True},
+            is_deleted=True,
+        )
+
+        _persist_media_page(
+            state=self.state,
+            account=self.account,
+            page=self.media_page(["soft-deleted-media"]),
+            since=self.since,
+            until=self.until,
+        )
+
+        self.assertTrue(
+            InsightsContentSnapshotItem.objects.get(id=deleted_content.id).is_deleted,
+        )
+        self.assertTrue(
+            InsightsMediaSnapshot.objects.get(id=deleted_media.id).is_deleted,
+        )
+        self.assertEqual(
+            InsightsContentSnapshotItem.objects.filter(
+                sync_state=self.state,
+                provider_media_id="soft-deleted-media",
+                is_deleted=False,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            InsightsMediaSnapshot.objects.filter(
+                social_account=self.account,
+                provider_media_id="soft-deleted-media",
+                is_deleted=False,
+            ).count(),
+            1,
+        )
+
+    def test_instagram_page_bulk_upsert_and_checkpoint_roll_back_together(self):
+        from .sync_service import (
+            _fenced_stage_transaction,
+            _persist_media_page,
+            claim_stage_work,
+        )
+
+        self.content_work.status = InsightsSyncWorkStatus.PUBLISHING
+        self.content_work.save(update_fields=("status", "updated_at"))
+        claim = claim_stage_work(
+            work_id=self.content_work.id,
+            generation=self.content_work.generation,
+        )
+        self.assertIsNotNone(claim)
+
+        with self.assertRaisesRegex(RuntimeError, "rollback page persistence"):
+            with _fenced_stage_transaction(**claim) as (locked, _work):
+                _persist_media_page(
+                    state=locked,
+                    account=self.account,
+                    page=self.media_page(["rollback-page-media"]),
+                    since=self.since,
+                    until=self.until,
+                )
+                locked.checkpoint = {"pending_media_ids": ["rollback-page-media"]}
+                locked.items_discovered = 1
+                locked.save(update_fields=("checkpoint", "items_discovered", "updated_at"))
+                raise RuntimeError("rollback page persistence")
+
+        self.assertFalse(
+            InsightsContentSnapshotItem.objects.filter(
+                sync_state=self.state,
+                provider_media_id="rollback-page-media",
+                is_deleted=False,
+            ).exists(),
+        )
+        self.assertFalse(
+            InsightsMediaSnapshot.objects.filter(
+                social_account=self.account,
+                provider_media_id="rollback-page-media",
+                is_deleted=False,
+            ).exists(),
+        )
+        self.state.refresh_from_db()
+        self.assertNotIn("pending_media_ids", self.state.checkpoint)
+        self.assertEqual(self.state.items_discovered, 0)
+
     def test_classified_media_failure_preserves_existing_available_metrics(self):
         from .sync_service import _store_media_metrics
 
@@ -2490,7 +3286,8 @@ class InsightsSyncWorkflowTests(TestCase):
         with override_settings(INSIGHTS_MAX_MEDIA_PAGES_PER_ATTEMPT=1):
             with patch("apps.insights.sync_service._instagram_graph_get") as graph_get:
                 graph_get.side_effect = [self.metrics_response() for _ in range(20)]
-                for _ in range(4):
+                # Two task batches consume the 20 media IDs left after offset 5.
+                for _ in range(2):
                     self._process_content_batch()
 
         self.state.refresh_from_db()
@@ -2505,7 +3302,7 @@ class InsightsSyncWorkflowTests(TestCase):
                 self.metrics_response(),
             ]
             with patch(
-                "apps.insights.sync_service._store_media_metrics",
+                "apps.insights.sync_service._store_media_metrics_batch",
                 side_effect=RuntimeError("stop after durable page discovery"),
             ):
                 with self.assertRaisesRegex(RuntimeError, "stop after durable page discovery"):
@@ -2684,7 +3481,7 @@ class InsightsSyncWorkflowTests(TestCase):
 
         with (
             override_settings(INSIGHTS_MAX_MEDIA_PAGES_PER_ATTEMPT=1),
-            patch("apps.insights.sync_service.CONTENT_INSIGHTS_BATCH_SIZE", 1),
+            patch("apps.insights.sync_service.INSTAGRAM_CONTENT_INSIGHTS_BATCH_SIZE", 1),
             patch(
                 "apps.insights.sync_service._instagram_graph_get",
                 return_value=self.metrics_response(),
@@ -2709,7 +3506,7 @@ class InsightsSyncWorkflowTests(TestCase):
         with patch(
             "apps.insights.sync_service._instagram_graph_get",
             side_effect=provider_error,
-        ), patch("apps.insights.sync_service.CONTENT_INSIGHTS_BATCH_SIZE", 1):
+        ), patch("apps.insights.sync_service.INSTAGRAM_CONTENT_INSIGHTS_BATCH_SIZE", 1):
             self._process_content_batch()
 
         self.state.refresh_from_db()
@@ -2782,10 +3579,10 @@ class InsightsSyncWorkflowTests(TestCase):
 
     @patch("apps.insights.sync_service._instagram_graph_get")
     def test_batch_is_bounded_and_resume_uses_checkpoint(self, graph_get):
-        media_ids = [f"media-{number}" for number in range(6)]
+        media_ids = [f"media-{number}" for number in range(11)]
         graph_get.side_effect = [
             self.media_page(media_ids, next_cursor="cursor-1"),
-            *[self.metrics_response() for _ in range(6)],
+            *[self.metrics_response() for _ in range(11)],
             {"data": [], "paging": {}},
         ]
 
@@ -2793,18 +3590,200 @@ class InsightsSyncWorkflowTests(TestCase):
         first = self._process_content_batch()
         self.state.refresh_from_db()
         self.assertEqual(first["status"], InsightsSyncStatus.SYNCING)
-        self.assertEqual(first["processed"], 5)
-        self.assertEqual(self.state.items_processed, 5)
-        self.assertEqual(self.state.checkpoint["offset"], 5)
-        self.assertEqual(graph_get.call_count, 6)
+        self.assertEqual(first["processed"], 10)
+        self.assertEqual(self.state.items_processed, 10)
+        self.assertEqual(self.state.checkpoint["offset"], 10)
+        self.assertEqual(graph_get.call_count, 11)
 
         second = self._process_content_batch()
         self.assertEqual(second["status"], InsightsSyncStatus.SYNCING)
+        self.state.refresh_from_db()
+        self.assertEqual(self.state.items_processed, 11)
+        self.assertNotIn("offset", self.state.checkpoint)
+        self.assertEqual(self.state.provider_cursor, "cursor-1")
         third = self._process_content_batch()
         self.assertEqual(third["status"], InsightsSyncStatus.COMPLETE)
-        # Resume consumes the saved sixth ID without refetching the media page.
-        self.assertEqual(graph_get.call_count, 8)
-        self.assertEqual(InsightsMediaSnapshot.objects.count(), 6)
+        # Resume consumes the saved eleventh ID without refetching the media page.
+        self.assertEqual(graph_get.call_count, 13)
+        self.assertEqual(InsightsMediaSnapshot.objects.count(), 11)
+
+    def test_instagram_batch_size_is_ten_and_facebook_batch_size_stays_five(self):
+        from .sync_service import (
+            CONTENT_INSIGHTS_BATCH_SIZE,
+            INSTAGRAM_CONTENT_INSIGHTS_BATCH_SIZE,
+            _content_insights_batch_size,
+        )
+
+        self.assertEqual(INSTAGRAM_CONTENT_INSIGHTS_BATCH_SIZE, 10)
+        self.assertEqual(_content_insights_batch_size(SocialPlatform.INSTAGRAM), 10)
+        self.assertEqual(CONTENT_INSIGHTS_BATCH_SIZE, 5)
+        self.assertEqual(_content_insights_batch_size(SocialPlatform.FACEBOOK), 5)
+
+    @patch("apps.insights.sync_service._instagram_graph_get")
+    def test_instagram_batch_retry_resumes_at_failed_id_and_keeps_prior_metrics(self, graph_get):
+        from .tasks import sync_instagram_content_batch_task
+
+        media_ids = [f"retry-media-{number}" for number in range(12)]
+        graph_get.side_effect = [
+            self.media_page(media_ids),
+            self.metrics_response(reach=42),
+            InstagramAPIError(
+                "Temporary provider failure",
+                status_code=429,
+                error_payload={"error": {"code": 4, "message": "Rate limited"}},
+            ),
+        ]
+        self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+        self.content_work.save(update_fields=("status", "updated_at"))
+        task_kwargs = {
+            "work_id": str(self.content_work.id),
+            "generation": self.content_work.generation,
+            "sync_state_id": str(self.state.id),
+            "stage": "content",
+            "dispatched_at": timezone.now().isoformat(),
+            "batch_number": 1,
+            "handoff_count": 0,
+        }
+
+        with patch.object(
+            sync_instagram_content_batch_task,
+            "apply_async",
+            return_value=SimpleNamespace(id="instagram-retry-continuation"),
+        ) as continuation_dispatch:
+            first = sync_instagram_content_batch_task.run(**task_kwargs)
+            self.state.refresh_from_db()
+            self.content_work.refresh_from_db()
+            self.assertEqual(first["status"], "retrying")
+            self.assertEqual(self.state.checkpoint["offset"], 1)
+            self.assertEqual(self.state.items_processed, 1)
+            self.assertEqual(
+                InsightsMediaSnapshot.objects.get(provider_media_id=media_ids[0])
+                .metrics["reach"]["value"],
+                42,
+            )
+            self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.PENDING)
+
+            self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+            self.content_work.next_attempt_at = None
+            self.content_work.save(update_fields=("status", "next_attempt_at", "updated_at"))
+            graph_get.side_effect = [
+                self.metrics_response(reach=number)
+                for number in range(2, 13)
+            ]
+
+            second = sync_instagram_content_batch_task.run(**task_kwargs)
+            self.state.refresh_from_db()
+            self.assertTrue(second["continue"])
+            self.assertEqual(self.state.items_processed, 11)
+            self.assertEqual(self.state.checkpoint["offset"], 11)
+            task_kwargs = continuation_dispatch.call_args.kwargs["kwargs"]
+            third = sync_instagram_content_batch_task.run(**task_kwargs)
+
+        self.state.refresh_from_db()
+        self.assertEqual(third["status"], InsightsSyncStatus.COMPLETE)
+        self.assertEqual(self.state.items_processed, 12)
+        self.assertEqual(self.state.checkpoint, {})
+        self.assertEqual(
+            InsightsMediaSnapshot.objects.get(provider_media_id=media_ids[0])
+            .metrics["reach"]["value"],
+            42,
+        )
+        self.assertEqual(graph_get.call_count, 14)
+
+    @override_settings(
+        INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=1,
+        INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=1,
+    )
+    @patch("apps.insights.sync_service._instagram_graph_get")
+    def test_duplicate_media_ids_are_persisted_once_with_last_metrics_and_existing_values_kept(self, graph_get):
+        from .sync_service import _persist_media_page
+
+        media_ids = ["duplicate-group-media", "other-group-media", "duplicate-group-media"]
+        _persist_media_page(
+            state=self.state,
+            account=self.account,
+            page=self.media_page(media_ids),
+            since=self.since,
+            until=self.until,
+        )
+        media = InsightsMediaSnapshot.objects.get(provider_media_id=media_ids[0])
+        media.metrics = {}
+        media.save(update_fields=("metrics", "updated_at"))
+        self.state.checkpoint = {
+            "pending_media_ids": media_ids, "offset": 0, "has_more": False,
+            "pages_fetched": 1, "max_pages": 8,
+        }
+        self.state.items_discovered = len(media_ids)
+        self.state.content_status = InsightsSyncStatus.SYNCING
+        self.state.save()
+        media.metrics = {
+            "legacy_metric": {"value": 77, "availability": "available"},
+            "reach": {"value": 5, "availability": "available"},
+        }
+        media.save(update_fields=("metrics", "updated_at"))
+        content = InsightsContentSnapshotItem.objects.get(
+            sync_state=self.state, provider_media_id=media_ids[0],
+        )
+        content.metrics = {"legacy_metric": {"value": 88, "availability": "available"}}
+        content.save(update_fields=("metrics", "updated_at"))
+        graph_get.side_effect = [
+            self.metrics_response(reach=11),
+            self.metrics_response(reach=22),
+            self.metrics_response(reach=33),
+        ]
+
+        self._process_content_batch()
+
+        media.refresh_from_db()
+        content.refresh_from_db()
+        self.assertEqual(media.metrics["reach"]["value"], 33)
+        self.assertEqual(content.metrics["reach"]["value"], 33)
+        self.assertEqual(media.metrics["legacy_metric"]["value"], 77)
+        self.assertEqual(content.metrics["legacy_metric"]["value"], 88)
+        self.assertEqual(InsightsMediaSnapshot.objects.filter(provider_media_id=media_ids[0]).count(), 1)
+        self.assertEqual(InsightsContentSnapshotItem.objects.filter(
+            sync_state=self.state, provider_media_id=media_ids[0], is_deleted=False,
+        ).count(), 1)
+        self.assertEqual(self.state.items_processed, 3)
+
+    @patch("apps.insights.sync_service._instagram_graph_get")
+    def test_metrics_write_failure_rolls_back_group_and_checkpoint(self, graph_get):
+        from .sync_service import _persist_media_page, _store_media_metrics_batch
+
+        media_ids = ["rollback-media-1", "rollback-media-2"]
+        _persist_media_page(
+            state=self.state, account=self.account, page=self.media_page(media_ids),
+            since=self.since, until=self.until,
+        )
+        for media_id in media_ids:
+            media = InsightsMediaSnapshot.objects.get(provider_media_id=media_id)
+            media.metrics = {}
+            media.save(update_fields=("metrics", "updated_at"))
+        self.state.checkpoint = {
+            "pending_media_ids": media_ids, "offset": 0, "has_more": False,
+            "pages_fetched": 1, "max_pages": 8,
+        }
+        self.state.items_discovered = len(media_ids)
+        self.state.content_status = InsightsSyncStatus.SYNCING
+        self.state.save()
+        graph_get.side_effect = [self.metrics_response(reach=1), self.metrics_response(reach=2)]
+
+        def write_then_fail(**kwargs):
+            _store_media_metrics_batch(**kwargs)
+            raise IntegrityError("injected batch persistence failure")
+
+        with patch(
+            "apps.insights.sync_service._store_media_metrics_batch",
+            side_effect=write_then_fail,
+        ), self.assertRaisesRegex(IntegrityError, "injected batch persistence failure"):
+            self._process_content_batch()
+
+        self.state.refresh_from_db()
+        self.assertEqual(self.state.checkpoint["offset"], 0)
+        self.assertEqual(self.state.items_processed, 0)
+        self.assertNotIn("reach", InsightsMediaSnapshot.objects.get(
+            provider_media_id=media_ids[0],
+        ).metrics)
 
     @override_settings(INSIGHTS_MAX_MEDIA_PAGES_PER_ATTEMPT=1)
     @patch("apps.insights.sync_service._instagram_graph_get")
@@ -2814,7 +3793,7 @@ class InsightsSyncWorkflowTests(TestCase):
         self.state.save(update_fields=("provider_cursor", "updated_at"))
         graph_get.side_effect = [
             self.media_page(media_ids, next_cursor="next-page-cursor"),
-            *[self.metrics_response() for _ in range(5)],
+            *[self.metrics_response() for _ in range(6)],
         ]
 
         from .sync_service import process_content_sync_batch
@@ -2827,7 +3806,7 @@ class InsightsSyncWorkflowTests(TestCase):
         self.assertEqual(self.state.content_status, InsightsSyncStatus.SYNCING)
         self.assertEqual(self.state.provider_cursor, "input-cursor")
         self.assertEqual(self.state.checkpoint["pending_media_ids"], media_ids)
-        self.assertEqual(self.state.checkpoint["offset"], 5)
+        self.assertEqual(self.state.checkpoint["offset"], 6)
         self.assertEqual(self.state.checkpoint["next_cursor"], "next-page-cursor")
         self.assertEqual(self.state.checkpoint["pages_fetched"], 0)
         self.assertNotIn("max_pages", self.state.checkpoint)
@@ -2835,7 +3814,7 @@ class InsightsSyncWorkflowTests(TestCase):
         self.content_work.refresh_from_db()
         self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.PENDING)
         self.assertEqual(self.state.items_total, self.state.items_discovered)
-        self.assertEqual(graph_get.call_count, 6)
+        self.assertEqual(graph_get.call_count, 7)
         self.assertEqual(InsightsMediaSnapshot.objects.count(), 6)
 
     @override_settings(INSIGHTS_MAX_MEDIA_PAGES_PER_ATTEMPT=1)
@@ -2980,16 +3959,14 @@ class InsightsSyncWorkflowTests(TestCase):
 
         first = self._process_content_batch()
         self.state.refresh_from_db()
-        self.assertEqual(first["processed"], 5)
-        self.assertEqual(self.state.provider_cursor, "input-cursor")
-        self.assertEqual(self.state.checkpoint["offset"], 5)
+        self.assertEqual(first["processed"], 6)
+        self.assertEqual(self.state.provider_cursor, "next-page-cursor")
+        self.assertEqual(self.state.items_processed, 6)
 
         second = self._process_content_batch()
         self.state.refresh_from_db()
-        self.assertEqual(second["status"], InsightsSyncStatus.SYNCING)
-        self.assertEqual(self.state.provider_cursor, "next-page-cursor")
-        self.assertEqual(self.state.checkpoint["pages_fetched"], 1)
-        self.assertEqual(self.state.checkpoint["max_pages"], 2)
+        self.assertEqual(second["status"], InsightsSyncStatus.COMPLETE)
+        self.assertEqual(self.state.items_processed, 7)
 
     @override_settings(INSIGHTS_MAX_MEDIA_PAGES_PER_ATTEMPT=1)
     @patch("apps.insights.sync_service._instagram_graph_get")
@@ -3002,12 +3979,9 @@ class InsightsSyncWorkflowTests(TestCase):
 
         from .sync_service import process_content_sync_batch
 
-        first = self._process_content_batch()
-        self.assertEqual(first["status"], InsightsSyncStatus.SYNCING)
-        self.assertTrue(first["continue"])
-        second = self._process_content_batch()
+        result = self._process_content_batch()
 
-        self.assertEqual(second["status"], InsightsSyncStatus.COMPLETE)
+        self.assertEqual(result["status"], InsightsSyncStatus.COMPLETE)
         self.state.refresh_from_db()
         self.assertEqual(self.state.checkpoint, {})
         self.assertEqual(self.state.provider_cursor, "")
@@ -3024,18 +3998,18 @@ class InsightsSyncWorkflowTests(TestCase):
     def test_page_ceiling_does_not_request_an_additional_provider_page(self, graph_get):
         graph_get.side_effect = [
             self.media_page([f"media-{number}" for number in range(6)], next_cursor="next"),
-            *[self.metrics_response() for _ in range(5)],
+            *[self.metrics_response() for _ in range(6)],
         ]
 
         from .sync_service import process_content_sync_batch
 
         result = self._process_content_batch()
-        self.assertEqual(graph_get.call_count, 6)
+        self.assertEqual(graph_get.call_count, 7)
         self.assertTrue(result["continue"])
         self.state.refresh_from_db()
         self.assertEqual(self.state.content_status, InsightsSyncStatus.SYNCING)
         self.assertEqual(self.state.provider_cursor, "")
-        self.assertEqual(self.state.checkpoint["offset"], 5)
+        self.assertEqual(self.state.checkpoint["offset"], 6)
 
     @override_settings(
         INSIGHTS_MAX_MEDIA_PAGES_PER_ATTEMPT=1,
@@ -3104,8 +4078,26 @@ class InsightsSyncWorkflowTests(TestCase):
         self.assertEqual(len(media_page_requests), 2)
         publish.assert_has_calls(
             [
-                call(kwargs={"work_id": str(self.content_work.id), "generation": self.content_work.generation}),
-                call(kwargs={"work_id": str(self.content_work.id), "generation": self.content_work.generation}),
+                call(kwargs={
+                    "work_id": str(self.content_work.id),
+                    "generation": self.content_work.generation,
+                    "sync_state_id": str(self.state.id),
+                    "stage": "content",
+                    "dispatched_at": ANY,
+                    "dispatch_attempt": 1,
+                    "batch_number": ANY,
+                    "handoff_count": ANY,
+                }, task_id=ANY),
+                call(kwargs={
+                    "work_id": str(self.content_work.id),
+                    "generation": self.content_work.generation,
+                    "sync_state_id": str(self.state.id),
+                    "stage": "content",
+                    "dispatched_at": ANY,
+                    "dispatch_attempt": 2,
+                    "batch_number": ANY,
+                    "handoff_count": ANY,
+                }, task_id=ANY),
             ]
         )
         self.assertEqual(publish.call_count, 2)
@@ -3295,18 +4287,16 @@ class InsightsSyncWorkflowTests(TestCase):
         from .sync_service import request_insights_sync
 
         with patch("apps.insights.sync_service._dispatch_sync_tasks") as dispatch:
-            with self.captureOnCommitCallbacks(execute=True):
-                first = request_insights_sync(
-                    social_account_id=self.account.id,
-                    since=self.since,
-                    until=self.until,
-                )
-            with self.captureOnCommitCallbacks(execute=True):
-                second = request_insights_sync(
-                    social_account_id=self.account.id,
-                    since=self.since,
-                    until=self.until,
-                )
+            first = request_insights_sync(
+                social_account_id=self.account.id,
+                since=self.since,
+                until=self.until,
+            )
+            second = request_insights_sync(
+                social_account_id=self.account.id,
+                since=self.since,
+                until=self.until,
+            )
 
         self.assertEqual(first["sync_state_id"], second["sync_state_id"])
         self.assertEqual(
@@ -3319,6 +4309,120 @@ class InsightsSyncWorkflowTests(TestCase):
             1,
         )
         self.assertEqual(dispatch.call_count, 0)
+
+    def test_claim_with_supplied_sync_state_id_skips_preliminary_work_lookup(self):
+        from .sync_service import claim_stage_work
+
+        self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+        self.content_work.save(update_fields=("status", "updated_at"))
+
+        with transaction.atomic():
+            with CaptureQueriesContext(connection) as captured:
+                claim = claim_stage_work(
+                    work_id=self.content_work.id,
+                    generation=self.content_work.generation,
+                    sync_state_id=str(self.state.id),
+                )
+
+        statements = [entry["sql"].strip().lower() for entry in captured.captured_queries]
+        selects = [statement for statement in statements if statement.startswith("select")]
+        self.assertIsNotNone(claim)
+        self.assertEqual(len(statements), 6)
+        self.assertEqual(sum(statement.startswith("savepoint") for statement in statements), 1)
+        self.assertEqual(sum(statement.startswith("release savepoint") for statement in statements), 1)
+        self.assertEqual(len(selects), 2)
+        self.assertTrue(all("for update" in statement for statement in selects))
+        self.assertEqual(claim["sync_state_id"], str(self.state.id))
+        self.content_work.refresh_from_db()
+        self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.CLAIMED)
+        self.assertIsNotNone(self.content_work.claim_token)
+        self.assertGreater(self.content_work.lease_expires_at, self.content_work.claimed_at)
+
+    def test_claim_rejects_mismatched_sync_state_id_without_claiming_work(self):
+        from .sync_service import claim_stage_work
+
+        wrong_state = InsightsSyncState.objects.create(
+            social_account=self.account,
+            since=self.since - timedelta(days=1),
+            until=self.until,
+            api_version="v26.0",
+        )
+        self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+        self.content_work.save(update_fields=("status", "updated_at"))
+
+        claim = claim_stage_work(
+            work_id=self.content_work.id,
+            generation=self.content_work.generation,
+            sync_state_id=str(wrong_state.id),
+        )
+
+        self.assertIsNone(claim)
+        self.content_work.refresh_from_db()
+        self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.DISPATCHED)
+        self.assertIsNone(self.content_work.claim_token)
+
+    def test_claim_rejects_invalid_supplied_sync_state_id_without_database_lookup(self):
+        from .sync_service import claim_stage_work
+
+        self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+        self.content_work.save(update_fields=("status", "updated_at"))
+
+        with CaptureQueriesContext(connection) as captured:
+            claim = claim_stage_work(
+                work_id=self.content_work.id,
+                generation=self.content_work.generation,
+                sync_state_id="not-a-uuid",
+            )
+
+        self.assertIsNone(claim)
+        self.assertEqual(captured.captured_queries, [])
+        self.content_work.refresh_from_db()
+        self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.DISPATCHED)
+
+    def test_claim_rejects_nonexistent_supplied_sync_state_id(self):
+        import uuid
+
+        from .sync_service import claim_stage_work
+
+        self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+        self.content_work.save(update_fields=("status", "updated_at"))
+
+        claim = claim_stage_work(
+            work_id=self.content_work.id,
+            generation=self.content_work.generation,
+            sync_state_id=str(uuid.uuid4()),
+        )
+
+        self.assertIsNone(claim)
+        self.content_work.refresh_from_db()
+        self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.DISPATCHED)
+        self.assertIsNone(self.content_work.claim_token)
+
+    def test_claim_without_sync_state_id_keeps_legacy_lookup_and_lease_behavior(self):
+        from .sync_service import claim_stage_work
+
+        self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+        self.content_work.save(update_fields=("status", "updated_at"))
+
+        with transaction.atomic():
+            with CaptureQueriesContext(connection) as captured:
+                claim = claim_stage_work(
+                    work_id=self.content_work.id,
+                    generation=self.content_work.generation,
+                )
+
+        statements = [entry["sql"].strip().lower() for entry in captured.captured_queries]
+        selects = [statement for statement in statements if statement.startswith("select")]
+        self.assertIsNotNone(claim)
+        self.assertEqual(len(statements), 7)
+        self.assertEqual(sum(statement.startswith("savepoint") for statement in statements), 1)
+        self.assertEqual(sum(statement.startswith("release savepoint") for statement in statements), 1)
+        self.assertEqual(len(selects), 3)
+        self.assertEqual(sum("for update" in statement for statement in selects), 2)
+        self.content_work.refresh_from_db()
+        self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.CLAIMED)
+        self.assertEqual(self.content_work.claim_token, claim["claim_token"])
+        self.assertGreater(self.content_work.lease_expires_at, self.content_work.claimed_at)
 
     def test_stage_work_claim_is_atomic_and_duplicate_delivery_is_ignored(self):
         from .sync_service import claim_stage_work
@@ -3342,6 +4446,30 @@ class InsightsSyncWorkflowTests(TestCase):
         self.assertEqual(self.content_work.celery_task_id, "first-delivery")
         self.assertIsNotNone(self.content_work.claim_token)
         self.assertGreater(self.content_work.lease_expires_at, self.content_work.claimed_at)
+
+    def test_heartbeat_renews_lease_and_stale_claim_cannot_renew(self):
+        from .sync_service import StaleInsightsWorkClaim, claim_stage_work, heartbeat_stage_work
+
+        self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+        self.content_work.save(update_fields=("status", "updated_at"))
+        claim = claim_stage_work(
+            work_id=self.content_work.id,
+            generation=self.content_work.generation,
+            sync_state_id=str(self.state.id),
+        )
+        self.assertIsNotNone(claim)
+        self.content_work.refresh_from_db()
+        prior_expiry = self.content_work.lease_expires_at
+
+        heartbeat_stage_work(claim)
+
+        self.content_work.refresh_from_db()
+        self.assertGreater(self.content_work.lease_expires_at, prior_expiry)
+        self.assertGreaterEqual(self.content_work.heartbeat_at, self.content_work.claimed_at)
+
+        InsightsSyncWork.objects.filter(id=self.content_work.id).update(generation=2)
+        with self.assertRaises(StaleInsightsWorkClaim):
+            heartbeat_stage_work(claim)
 
     def test_reconciler_recovers_expired_claim_with_new_generation_and_checkpoint_intact(self):
         from .sync_service import claim_stage_work, reconcile_insights_sync_work
@@ -3601,6 +4729,42 @@ class InsightsSyncWorkflowTests(TestCase):
             InsightsSyncStatus.PARTIAL,
         )
 
+    def test_content_snapshot_pointer_moves_only_after_complete(self):
+        from .sync_service import _update_snapshot_slot_for_terminal_stage
+
+        previous_state = InsightsSyncState.objects.create(
+            social_account=self.account,
+            since=self.since,
+            until=self.until,
+            api_version="v26.0",
+            status=InsightsSyncStatus.COMPLETE,
+            account_status=InsightsSyncStatus.COMPLETE,
+            content_status=InsightsSyncStatus.COMPLETE,
+        )
+        slot = InsightsSnapshotSlot.objects.create(
+            social_account=self.account,
+            duration_days=(self.until - self.since).days + 1,
+            published_content_sync_state=previous_state,
+            active_sync_state=self.state,
+        )
+
+        with transaction.atomic():
+            _update_snapshot_slot_for_terminal_stage(
+                self.state, InsightsSyncWorkStage.CONTENT, InsightsSyncStatus.PARTIAL,
+            )
+        slot.refresh_from_db()
+        self.assertEqual(slot.published_content_sync_state_id, previous_state.id)
+
+        self.state.status = InsightsSyncStatus.COMPLETE
+        self.state.content_status = InsightsSyncStatus.COMPLETE
+        self.state.save(update_fields=("status", "content_status", "updated_at"))
+        with transaction.atomic():
+            _update_snapshot_slot_for_terminal_stage(
+                self.state, InsightsSyncWorkStage.CONTENT, InsightsSyncStatus.COMPLETE,
+            )
+        slot.refresh_from_db()
+        self.assertEqual(slot.published_content_sync_state_id, self.state.id)
+
     def test_one_active_and_one_terminal_stage_remains_syncing(self):
         from .sync_service import _update_sync_state
 
@@ -3690,8 +4854,14 @@ class InsightsSyncWorkflowTests(TestCase):
         summary = collector.snapshot()
         helper_sql = summary["sql"]["helper"]
         self.assertNotIn("fence_reference_lookup", summary["sql"])
-        self.assertEqual(summary["sql"]["fence_state_lock"]["other_safe_sql"]["count"], 1)
-        self.assertEqual(summary["sql"]["fence_work_lock"]["other_safe_sql"]["count"], 1)
+        self.assertEqual(
+            summary["sql"]["fence_state_lock"]["select_for_update_sync_state"]["count"],
+            1,
+        )
+        self.assertEqual(
+            summary["sql"]["fence_work_lock"]["select_for_update_sync_work"]["count"],
+            1,
+        )
         self.assertEqual(helper_sql.get("savepoint_create", {}).get("count", 0), 0)
         self.assertEqual(helper_sql.get("savepoint_release", {}).get("count", 0), 0)
         self.assertEqual(helper_sql["select_for_update_media"]["count"], 1)
@@ -3818,9 +4988,131 @@ class InsightsSyncWorkflowTests(TestCase):
         ) as (locked, _work):
             self.assertEqual(locked.id, self.state.id)
         self.assertEqual(
-            collector.snapshot()["sql"]["fence_reference_lookup"]["other_safe_sql"]["count"],
+            collector.snapshot()["sql"]["fence_reference_lookup"]["select_sync_work"]["count"],
             1,
         )
+
+
+class InstagramThreadedInsightsWorkflowTests(
+    _InsightsSyncWorkflowTestFixtures, TransactionTestCase,
+):
+    @patch("apps.insights.sync_service._instagram_graph_get")
+    def test_thirty_five_instagram_items_complete_in_four_batches(self, graph_get):
+        from .tasks import sync_instagram_content_batch_task
+
+        first_page_ids = [f"batch-one-{number}" for number in range(25)]
+        second_page_ids = [f"batch-two-{number}" for number in range(10)]
+        graph_get.side_effect = [
+            self.media_page(first_page_ids, next_cursor="page-two-cursor"),
+            *[self.metrics_response(reach=number) for number in range(25)],
+            self.media_page(second_page_ids),
+            *[self.metrics_response(reach=number) for number in range(10)],
+        ]
+        self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+        self.content_work.save(update_fields=("status", "updated_at"))
+
+        task_kwargs = {
+            "work_id": str(self.content_work.id),
+            "generation": self.content_work.generation,
+            "sync_state_id": str(self.state.id),
+            "stage": "content",
+            "dispatched_at": timezone.now().isoformat(),
+            "batch_number": 1,
+            "handoff_count": 0,
+        }
+        progress = []
+        with patch.object(
+            sync_instagram_content_batch_task,
+            "apply_async",
+            return_value=SimpleNamespace(id="instagram-continuation"),
+        ) as continuation_dispatch:
+            for _batch_index in range(4):
+                result = sync_instagram_content_batch_task.run(**task_kwargs)
+                self.state.refresh_from_db()
+                progress.append((
+                    self.state.items_processed,
+                    self.state.checkpoint.get("offset", 0),
+                    len(self.state.checkpoint.get("pending_media_ids", [])),
+                    result.get("status"),
+                    self.state.provider_cursor,
+                ))
+                if result.get("continue"):
+                    task_kwargs = continuation_dispatch.call_args_list[-1].kwargs["kwargs"]
+
+        self.assertEqual(continuation_dispatch.call_count, 3)
+        self.assertEqual(len(progress), 4)
+        self.assertEqual(progress[0][:3], (10, 10, 25))
+        self.assertEqual(progress[1][:3], (20, 20, 25))
+        self.assertEqual(progress[2][:3], (25, 0, 0))
+        self.assertEqual(progress[2][4], "page-two-cursor")
+        self.assertEqual(progress[3][0], 35)
+        self.assertEqual(progress[3][3], InsightsSyncStatus.COMPLETE)
+        self.state.refresh_from_db()
+        self.assertEqual(self.state.checkpoint, {})
+        self.assertEqual(self.state.items_processed, 35)
+        self.assertEqual(graph_get.call_count, 37)
+
+    @patch("apps.insights.sync_service._instagram_graph_get")
+    def test_media_metrics_are_persisted_as_one_checkpointed_group(self, graph_get):
+        media_ids = ["group-media-1", "group-media-2", "group-media-3"]
+        graph_get.side_effect = [
+            self.media_page(media_ids),
+            self.metrics_response(reach=11),
+            self.metrics_response(reach=22),
+            self.metrics_response(reach=33),
+        ]
+
+        result = self._process_content_batch()
+
+        self.state.refresh_from_db()
+        self.assertEqual(result["status"], InsightsSyncStatus.COMPLETE)
+        self.assertEqual(self.state.items_processed, 3)
+        self.assertEqual(InsightsMediaSnapshot.objects.count(), 3)
+        self.assertEqual(InsightsContentSnapshotItem.objects.filter(sync_state=self.state).count(), 3)
+        self.assertEqual(
+            list(InsightsMediaSnapshot.objects.order_by("provider_media_id").values_list(
+                "metrics__reach__value", flat=True,
+            )),
+            [11, 22, 33],
+        )
+
+    @patch("apps.insights.sync_service._instagram_graph_get")
+    def test_retryable_failure_commits_successful_prefix_and_leaves_failed_media_pending(self, graph_get):
+        from .sync_service import _persist_media_page
+
+        media_ids = ["success-before-retry", "rate-limited-media", "not-requested-media"]
+        _persist_media_page(
+            state=self.state, account=self.account, page=self.media_page(media_ids),
+            since=self.since, until=self.until,
+        )
+        untouched_metrics_before = InsightsMediaSnapshot.objects.get(
+            provider_media_id=media_ids[1],
+        ).metrics
+        self.state.checkpoint = {
+            "pending_media_ids": media_ids, "offset": 0, "has_more": False,
+            "pages_fetched": 1, "max_pages": 8,
+        }
+        self.state.items_discovered = len(media_ids)
+        self.state.content_status = InsightsSyncStatus.SYNCING
+        self.state.save()
+        graph_get.side_effect = [
+            self.metrics_response(reach=44),
+            InstagramAPIError("rate limited", status_code=429, error_payload={"error": {"code": 4}}),
+        ]
+
+        result = self._process_content_batch()
+
+        self.state.refresh_from_db()
+        saved = InsightsMediaSnapshot.objects.get(provider_media_id=media_ids[0])
+        untouched = InsightsMediaSnapshot.objects.get(provider_media_id=media_ids[1])
+        self.assertTrue(result["retryable"])
+        self.assertEqual(self.state.checkpoint["offset"], 1)
+        self.assertEqual(self.state.items_processed, 1)
+        self.assertEqual(saved.metrics["reach"]["value"], 44)
+        self.assertEqual(untouched.metrics, untouched_metrics_before)
+        self.assertEqual(untouched.metrics["reach"]["availability"], "unavailable")
+        self.assertEqual(untouched.metrics["reach"]["reason"], "metric_not_returned")
+        self.assertEqual(graph_get.call_count, 2)
 
 
 class InsightsSqlTimingStandaloneTests(TransactionTestCase):
@@ -4554,3 +5846,718 @@ class InsightsProviderTests(SimpleTestCase):
 
         self.assertEqual(data["content_performance"]["availability"], "provider_error")
         self.assertNotIn("VERY_SECRET_TOKEN", json.dumps(data))
+
+
+class InsightsBoundedRequestConcurrencyTests(SimpleTestCase):
+    class RedisFake:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.slots = {}
+            self.global_max = 0
+            self.account_max = {}
+            self.renew_count = 0
+
+        def eval(self, script, key_count, global_key, account_key, *arguments):
+            from .request_concurrency import _RELEASE_SCRIPT, _RENEW_SCRIPT
+
+            with self.lock:
+                now = time.monotonic()
+                self.slots.setdefault(global_key, {})
+                self.slots.setdefault(account_key, {})
+                for key in (global_key, account_key):
+                    self.slots[key] = {
+                        token: expiry for token, expiry in self.slots[key].items()
+                        if expiry > now
+                    }
+                if script == _RELEASE_SCRIPT:
+                    token = arguments[0]
+                    self.slots[global_key].pop(token, None)
+                    self.slots[account_key].pop(token, None)
+                    return 1
+                if script == _RENEW_SCRIPT:
+                    token, lease_ms = arguments
+                    if token not in self.slots[global_key] or token not in self.slots[account_key]:
+                        return 0
+                    expiry = now + int(lease_ms) / 1000
+                    self.slots[global_key][token] = expiry
+                    self.slots[account_key][token] = expiry
+                    self.renew_count += 1
+                    return 1
+                lease_ms, global_limit, account_limit, token = arguments
+                if (
+                    len(self.slots[global_key]) >= int(global_limit)
+                    or len(self.slots[account_key]) >= int(account_limit)
+                ):
+                    return 0
+                expiry = now + int(lease_ms) / 1000
+                self.slots[global_key][token] = expiry
+                self.slots[account_key][token] = expiry
+                self.global_max = max(self.global_max, len(self.slots[global_key]))
+                self.account_max[account_key] = max(
+                    self.account_max.get(account_key, 0), len(self.slots[account_key]),
+                )
+                return [1, len(self.slots[global_key]), len(self.slots[account_key])]
+
+    class PermitRegistry:
+        def __init__(self, global_limit=4, account_limit=2):
+            self.condition = threading.Condition()
+            self.global_limit = global_limit
+            self.account_limit = account_limit
+            self.global_active = 0
+            self.account_active = {}
+            self.global_max = 0
+            self.account_max = {}
+            self.release_count = 0
+            self.waiting_event = threading.Event()
+
+        @contextmanager
+        def permit(self, account_id, *, lease_group=None, cancel_event=None):
+            from .request_concurrency import InsightsRequestCancelled
+
+            account_id = str(account_id)
+            with self.condition:
+                while (
+                    self.global_active >= self.global_limit
+                    or self.account_active.get(account_id, 0) >= self.account_limit
+                ):
+                    self.waiting_event.set()
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InsightsRequestCancelled("cancelled in permit queue")
+                    self.condition.wait(timeout=1)
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InsightsRequestCancelled("cancelled before permit use")
+                self.global_active += 1
+                self.account_active[account_id] = self.account_active.get(account_id, 0) + 1
+                self.global_max = max(self.global_max, self.global_active)
+                self.account_max[account_id] = max(
+                    self.account_max.get(account_id, 0), self.account_active[account_id],
+                )
+                self.condition.notify_all()
+                stats = {
+                    "global_in_flight": self.global_active,
+                    "account_in_flight": self.account_active[account_id],
+                }
+            try:
+                yield stats
+            finally:
+                with self.condition:
+                    self.global_active -= 1
+                    self.account_active[account_id] -= 1
+                    self.release_count += 1
+                    self.condition.notify_all()
+
+    def _run(self, *, account_id, jobs, fetch):
+        from .sync_service import _run_bounded_insights_requests
+
+        def fetch_with_admission(position, media_id, before_send):
+            if not before_send():
+                from .request_concurrency import InsightsRequestCancelled
+                raise InsightsRequestCancelled("cancelled before provider call")
+            return fetch(position, media_id)
+
+        with patch("apps.insights.sync_service.heartbeat_stage_work"):
+            return _run_bounded_insights_requests(
+                jobs=jobs,
+                account=SimpleNamespace(id=account_id),
+                claim={
+                    "sync_state_id": "sync-test", "work_id": "work-test",
+                    "generation": 1, "claim_token": "claim-test",
+                    "provider_retry_count": 0,
+                },
+                provider="instagram",
+                fetch_one=fetch_with_admission,
+            )
+
+    @override_settings(
+        INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=4,
+        INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=2,
+    )
+    def test_global_and_per_account_caps_hold_across_two_worker_groups(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        registry = self.PermitRegistry(global_limit=4, account_limit=2)
+
+        def fetch(position, media_id):
+            time.sleep(0.025)
+            return {"metrics": {"source_id": media_id}, "response_status": 200}
+
+        with patch(
+            "apps.insights.sync_service.insights_request_permit", registry.permit,
+        ), ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(self._run, account_id="acct-a", jobs=[(i, f"a-{i}") for i in range(6)], fetch=fetch)
+            second = workers.submit(self._run, account_id="acct-b", jobs=[(i, f"b-{i}") for i in range(6)], fetch=fetch)
+            first_results, first_max = first.result()
+            second_results, second_max = second.result()
+
+        self.assertEqual(len(first_results), 6)
+        self.assertEqual(len(second_results), 6)
+        self.assertLessEqual(registry.global_max, 4)
+        self.assertLessEqual(max(registry.account_max.values()), 2)
+        self.assertEqual(registry.global_max, 4)
+        self.assertTrue(all(result["metrics"]["source_id"] == result["media_id"] for result in first_results + second_results))
+        self.assertTrue(first_max <= 4 and second_max <= 4)
+
+    @override_settings(
+        INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=2,
+        INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=2,
+    )
+    def test_out_of_order_responses_preserve_media_mapping_and_duplicates_fetch_once(self):
+        registry = self.PermitRegistry(global_limit=2, account_limit=2)
+        calls = []
+
+        def fetch(position, media_id):
+            calls.append(media_id)
+            time.sleep(0.03 if media_id == "slow" else 0.001)
+            return {"metrics": {"source_id": media_id}, "response_status": 200}
+
+        with patch("apps.insights.sync_service.insights_request_permit", registry.permit):
+            results, _ = self._run(
+                account_id="acct-a",
+                jobs=[(0, "slow"), (1, "fast"), (2, "fast")],
+                fetch=fetch,
+            )
+
+        self.assertEqual([result["media_id"] for result in results], ["slow", "fast", "fast"])
+        self.assertEqual([result["metrics"]["source_id"] for result in results], ["slow", "fast", "fast"])
+        self.assertEqual(calls.count("fast"), 1)
+
+    @override_settings(
+        INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=2,
+        INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=2,
+    )
+    def test_rate_limit_stops_new_submissions_but_waits_for_started_calls(self):
+        registry = self.PermitRegistry(global_limit=2, account_limit=2)
+        calls = []
+        second_started = threading.Event()
+
+        def fetch(position, media_id):
+            calls.append(position)
+            if position == 0:
+                self.assertTrue(second_started.wait(timeout=2))
+                raise MetaAPIError("limited", status_code=429)
+            second_started.set()
+            time.sleep(0.03)
+            return {"metrics": {"source_id": media_id}, "response_status": 200}
+
+        with patch("apps.insights.sync_service.insights_request_permit", registry.permit):
+            results, _ = self._run(
+                account_id="acct-a",
+                jobs=[(index, f"media-{index}") for index in range(8)],
+                fetch=fetch,
+            )
+
+        self.assertCountEqual(calls, [0, 1])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]["reason"], "rate_limited")
+
+    @override_settings(
+        INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=2,
+        INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=2,
+    )
+    def test_waiting_permit_request_is_cancelled_after_429_and_all_permits_release(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        registry = self.PermitRegistry(global_limit=1, account_limit=2)
+        provider_calls = []
+        second_in_flight = threading.Event()
+
+        def fetch(position, media_id):
+            provider_calls.append(position)
+            if position == 0:
+                self.assertTrue(registry.waiting_event.wait(timeout=2))
+                raise MetaAPIError("limited", status_code=429)
+            second_in_flight.set()
+            time.sleep(0.04)
+            return {"metrics": {"source_id": media_id}, "response_status": 200}
+
+        with (
+            patch("apps.insights.sync_service.insights_request_permit", registry.permit),
+            patch("apps.insights.sync_service.heartbeat_stage_work"),
+        ):
+            results, _ = self._run(
+                account_id="acct-a",
+                jobs=[(0, "limited"), (1, "must-not-send")],
+                fetch=fetch,
+            )
+
+        self.assertCountEqual(provider_calls, [0])
+        self.assertFalse(second_in_flight.is_set())
+        self.assertEqual(registry.global_active, 0)
+        self.assertEqual(registry.release_count, 1)
+        self.assertEqual(results[0]["reason"], "rate_limited")
+        self.assertTrue(results[1]["cancelled_before_send"])
+
+    def test_instagram_rechecks_cancellation_after_existing_pacer_wait(self):
+        from .request_concurrency import InsightsRequestCancelled
+        from .sync_service import _LeaseHeartbeatCoordinator, _new_instagram_insights_request_client
+
+        stopped = threading.Event()
+        sent = []
+        underlying = SimpleNamespace()
+
+        def pace():
+            stopped.set()
+
+        def graph_get(*args, **kwargs):
+            underlying._pace_graph_request()
+            sent.append(True)
+            return {"ok": True}
+
+        underlying._pace_graph_request = pace
+        underlying.graph_get = graph_get
+        heartbeat = _LeaseHeartbeatCoordinator({
+            "work_id": "work", "generation": 1, "claim_token": "claim",
+        })
+        with (
+            patch("apps.insights.sync_service.InstagramAPIClient", return_value=underlying),
+            patch("apps.insights.sync_service.heartbeat_stage_work"),
+        ):
+            client = _new_instagram_insights_request_client(
+                claim={"work_id": "work", "generation": 1, "claim_token": "claim"},
+                heartbeat=heartbeat,
+                before_send=lambda: not stopped.is_set(),
+            )
+            with self.assertRaises(InsightsRequestCancelled):
+                client.graph_get("media/insights", access_token="safe")
+
+        self.assertEqual(sent, [])
+
+    def test_first_retryable_facebook_failure_is_selected_in_source_order(self):
+        from .sync_service import _first_retryable_request_result
+
+        results = [
+            {"position": 0, "media_id": "good-0", "error": None},
+            {"position": 1, "media_id": "failed-1", "error": object(), "reason": "rate_limited"},
+            {"position": 2, "media_id": "good-2", "error": None},
+            {"position": 3, "media_id": "failed-3", "error": object(), "reason": "provider_temporary_error"},
+        ]
+
+        selected = _first_retryable_request_result(results)
+        self.assertEqual((selected["position"], selected["media_id"]), (1, "failed-1"))
+
+    def test_facebook_retry_exhaustion_advances_only_current_failed_item(self):
+        from .sync_service import (
+            _checkpoint_record_completed_offsets,
+            _first_retryable_request_result,
+        )
+
+        request_results = [
+            {"position": 0, "media_id": "good-0", "error": None},
+            {"position": 1, "media_id": "failed-1", "error": object(), "reason": "rate_limited"},
+            {"position": 2, "media_id": "good-2", "error": None},
+            {"position": 3, "media_id": "failed-3", "error": object(), "reason": "provider_temporary_error"},
+            {"position": 4, "media_id": "good-4", "error": None},
+        ]
+        self.assertEqual(_first_retryable_request_result(request_results)["media_id"], "failed-1")
+        checkpoint = {"offset": 0, "completed_offsets": []}
+        # Earlier success and out-of-order later successes are durably recorded;
+        # failures at positions 1 and 3 remain unmarked.
+        _checkpoint_record_completed_offsets(checkpoint, [0, 2, 4])
+        self.assertEqual(checkpoint, {"offset": 1, "completed_offsets": [2, 4]})
+
+        # Existing Facebook retry exhaustion finalizes position 1, then consumes
+        # the already-persisted position 2 without skipping position 3.
+        checkpoint["offset"] += 1
+        _checkpoint_record_completed_offsets(checkpoint, ())
+        self.assertEqual(checkpoint, {"offset": 3, "completed_offsets": [4]})
+        remaining_failures = [item for item in request_results if item["position"] >= checkpoint["offset"]]
+        self.assertEqual(_first_retryable_request_result(remaining_failures)["media_id"], "failed-3")
+        _checkpoint_record_completed_offsets(checkpoint, [3])
+        self.assertEqual(checkpoint, {"offset": 5, "completed_offsets": []})
+
+    def test_checkpoint_advances_only_through_contiguous_durable_results(self):
+        from .sync_service import _checkpoint_record_completed_offsets
+
+        checkpoint = {"offset": 2, "completed_offsets": []}
+        _checkpoint_record_completed_offsets(checkpoint, [4, 3])
+        self.assertEqual(checkpoint, {"offset": 2, "completed_offsets": [3, 4]})
+
+        _checkpoint_record_completed_offsets(checkpoint, [2])
+        self.assertEqual(checkpoint, {"offset": 5, "completed_offsets": []})
+
+    def test_existing_instagram_and_facebook_batch_sizes_are_unchanged(self):
+        from .sync_service import CONTENT_INSIGHTS_BATCH_SIZE, INSTAGRAM_CONTENT_INSIGHTS_BATCH_SIZE
+
+        self.assertEqual(INSTAGRAM_CONTENT_INSIGHTS_BATCH_SIZE, 10)
+        self.assertEqual(CONTENT_INSIGHTS_BATCH_SIZE, 5)
+
+    @override_settings(
+        INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=50,
+        INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=50,
+    )
+    def test_configured_limits_are_clamped_and_support_bounded_parallelism(self):
+        from .request_concurrency import configured_limits
+
+        self.assertEqual(configured_limits(), (4, 2))
+        with override_settings(
+            INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=2,
+            INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=2,
+        ):
+            self.assertEqual(configured_limits(), (2, 2))
+        with override_settings(
+            INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=1,
+            INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=1,
+        ):
+            self.assertEqual(configured_limits(), (1, 1))
+
+    @override_settings(
+        INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=4,
+        INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=2,
+    )
+    def test_redis_permit_helper_uses_shared_global_and_account_slots(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from .request_concurrency import _ACQUIRE_SCRIPT, insights_request_permit
+
+        redis_fake = self.RedisFake()
+        backend = SimpleNamespace(_cache=SimpleNamespace(get_client=Mock(return_value=redis_fake)))
+        cache_collection = {"default": backend}
+
+        def hold(account_id):
+            with insights_request_permit(account_id) as stats:
+                time.sleep(0.01)
+                return stats
+
+        with (
+            patch("apps.insights.request_concurrency.caches", cache_collection),
+            ThreadPoolExecutor(max_workers=4) as workers,
+        ):
+            results = list(workers.map(hold, ["account-a", "account-a", "account-b", "account-b"]))
+
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all(result["permit_wait_seconds"] >= 0 for result in results))
+        self.assertLessEqual(redis_fake.global_max, 4)
+        self.assertLessEqual(max(redis_fake.account_max.values()), 2)
+        self.assertIn("redis.call('TIME')", _ACQUIRE_SCRIPT)
+        self.assertIn("ZCARD", _ACQUIRE_SCRIPT)
+
+    @override_settings(
+        INSIGHTS_REQUESTS_GLOBAL_MAX_IN_FLIGHT=1,
+        INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT=1,
+    )
+    def test_redis_permit_helper_reports_time_spent_waiting(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from .request_concurrency import insights_request_permit
+
+        redis_fake = self.RedisFake()
+        backend = SimpleNamespace(_cache=SimpleNamespace(get_client=Mock(return_value=redis_fake)))
+        owner = insights_request_permit("account-a")
+        with (
+            patch("apps.insights.request_concurrency.caches", {"default": backend}),
+            ThreadPoolExecutor(max_workers=1) as workers,
+        ):
+            owner.__enter__()
+            waiting = workers.submit(self._acquire_and_measure_permit_wait)
+            time.sleep(0.08)
+            owner.__exit__(None, None, None)
+            permit_wait_seconds = waiting.result(timeout=2)
+
+        self.assertGreaterEqual(permit_wait_seconds, 0.05)
+
+    @staticmethod
+    def _acquire_and_measure_permit_wait():
+        from .request_concurrency import insights_request_permit
+
+        with insights_request_permit("account-a") as stats:
+            return stats["permit_wait_seconds"]
+
+    def test_permit_is_renewed_during_long_running_request(self):
+        from .request_concurrency import InsightsPermitLeaseGroup, insights_request_permit
+
+        redis_fake = self.RedisFake()
+        backend = SimpleNamespace(_cache=SimpleNamespace(get_client=Mock(return_value=redis_fake)))
+        group = InsightsPermitLeaseGroup(renew_interval_seconds=0.01)
+        with (
+            patch("apps.insights.request_concurrency.caches", {"default": backend}),
+            patch("apps.insights.request_concurrency._permit_lease_ms", return_value=50),
+            insights_request_permit("account-a", lease_group=group),
+        ):
+            time.sleep(0.08)
+
+        self.assertGreaterEqual(redis_fake.renew_count, 1)
+        self.assertEqual(redis_fake.slots["insights:{meta-insights}:inflight:v1"], {})
+
+    def test_expired_worker_permit_is_reclaimed_and_stale_owner_cannot_release_new_owner(self):
+        from .request_concurrency import InsightsPermitLeaseGroup, insights_request_permit
+
+        redis_fake = self.RedisFake()
+        backend = SimpleNamespace(_cache=SimpleNamespace(get_client=Mock(return_value=redis_fake)))
+        stale_group = InsightsPermitLeaseGroup(renew_interval_seconds=1)
+        with (
+            patch("apps.insights.request_concurrency.caches", {"default": backend}),
+            patch("apps.insights.request_concurrency._permit_lease_ms", return_value=20),
+        ):
+            abandoned = insights_request_permit("account-a", lease_group=stale_group)
+            abandoned.__enter__()
+            time.sleep(0.04)  # model a worker crash: its context never releases
+            replacement_group = InsightsPermitLeaseGroup(renew_interval_seconds=1)
+            with insights_request_permit("account-a", lease_group=replacement_group):
+                global_key = "insights:{meta-insights}:inflight:v1"
+                live_tokens = set(redis_fake.slots[global_key])
+                abandoned.__exit__(None, None, None)
+                self.assertEqual(set(redis_fake.slots[global_key]), live_tokens)
+            replacement_group.cancel_event.set()
+            stale_group.cancel_event.set()
+
+    def test_stale_owner_renewal_and_redis_failure_are_fail_closed(self):
+        from .request_concurrency import (
+            InsightsRequestCoordinatorError,
+            InsightsPermitLeaseGroup,
+            _RENEW_SCRIPT,
+            insights_request_permit,
+        )
+
+        redis_fake = self.RedisFake()
+        backend = SimpleNamespace(_cache=SimpleNamespace(get_client=Mock(return_value=redis_fake)))
+        with (
+            patch("apps.insights.request_concurrency.caches", {"default": backend}),
+            patch("apps.insights.request_concurrency._permit_lease_ms", return_value=20),
+        ):
+            abandoned = insights_request_permit(
+                "account-a", lease_group=InsightsPermitLeaseGroup(renew_interval_seconds=1),
+            )
+            abandoned.__enter__()
+            global_key = "insights:{meta-insights}:inflight:v1"
+            account_key = next(key for key in redis_fake.slots if ":account:" in key)
+            stale_token = next(iter(redis_fake.slots[global_key]))
+            time.sleep(0.04)
+            self.assertEqual(redis_fake.eval(
+                _RENEW_SCRIPT, 2,
+                global_key, account_key, stale_token, 20,
+            ), 0)
+            abandoned.__exit__(None, None, None)
+
+        with (
+            patch("apps.insights.request_concurrency.caches", {"default": backend}),
+            patch("apps.insights.request_concurrency._redis_client", side_effect=OSError("redis down")),
+            self.assertRaises(InsightsRequestCoordinatorError),
+        ):
+            with insights_request_permit("account-a"):
+                self.fail("Provider work must not proceed without a Redis permit")
+
+
+class InsightsSyncLifecycleObservabilityTests(_InsightsSyncWorkflowTestFixtures, TestCase):
+    @staticmethod
+    def lifecycle_events(captured):
+        prefix = "INSIGHTS_SYNC_LIFECYCLE "
+        return [
+            json.loads(record.getMessage().split(prefix, 1)[1])
+            for record in captured.records
+            if prefix in record.getMessage()
+        ]
+
+    def make_expired_dispatch(self, *, previous_task_id="previous-task"):
+        self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+        self.content_work.dispatch_attempt = 1
+        self.content_work.celery_task_id = previous_task_id
+        self.content_work.dispatch_expires_at = timezone.now() - timedelta(seconds=1)
+        self.content_work.save(
+            update_fields=(
+                "status", "dispatch_attempt", "celery_task_id", "dispatch_expires_at", "updated_at",
+            )
+        )
+
+    def test_initial_successful_dispatch_logs_reservation_and_publish_attempt(self):
+        from .sync_service import dispatch_stage_work
+        from .tasks import sync_instagram_content_batch_task
+
+        def publish(*, kwargs, task_id):
+            self.assertEqual(kwargs["dispatch_attempt"], 1)
+            return SimpleNamespace(id=task_id)
+
+        with (
+            patch.object(sync_instagram_content_batch_task, "apply_async", side_effect=publish) as apply_async,
+            self.assertLogs("apps.insights.sync_lifecycle", level="INFO") as captured,
+        ):
+            self.assertTrue(dispatch_stage_work(self.content_work.id))
+
+        events = self.lifecycle_events(captured)
+        reserved = next(event for event in events if event["event"] == "INSIGHTS_WORK_RESERVED_FOR_PUBLISH")
+        published = [event for event in events if event["event"] == "INSIGHTS_WORK_PUBLISH_ATTEMPT_COMPLETED"]
+        self.assertEqual(reserved["sync_state_id"], str(self.state.id))
+        self.assertEqual(reserved["work_id"], str(self.content_work.id))
+        self.assertEqual(reserved["stage"], "content")
+        self.assertEqual(reserved["generation"], 1)
+        self.assertEqual(reserved["dispatch_attempt"], 1)
+        self.assertEqual(
+            datetime.fromisoformat(reserved["dispatch_expiry_timestamp"])
+            - datetime.fromisoformat(reserved["reservation_timestamp"]),
+            timedelta(seconds=300),
+        )
+        self.assertEqual(len(published), 1)
+        self.assertEqual(published[0]["publish_outcome"], "success")
+        self.assertEqual(published[0]["publish_duration_ms"] >= 0, True)
+        self.assertEqual(apply_async.call_args.kwargs["task_id"], published[0]["task_id"])
+
+    def test_broker_publication_failure_logs_only_exception_category(self):
+        from .sync_service import dispatch_stage_work
+        from .tasks import sync_instagram_content_batch_task
+
+        with (
+            patch.object(
+                sync_instagram_content_batch_task,
+                "apply_async",
+                side_effect=ConnectionError("access_token=must-not-be-logged"),
+            ),
+            self.assertLogs("apps.insights.sync_lifecycle", level="INFO") as captured,
+        ):
+            self.assertFalse(dispatch_stage_work(self.content_work.id))
+
+        events = self.lifecycle_events(captured)
+        failure = next(
+            event for event in events
+            if event["event"] == "INSIGHTS_WORK_PUBLISH_ATTEMPT_COMPLETED"
+        )
+        self.assertEqual(failure["publish_outcome"], "failure")
+        self.assertEqual(failure["exception_category"], "ConnectionError")
+        self.assertNotIn("must-not-be-logged", "\n".join(captured.output))
+        self.content_work.refresh_from_db()
+        self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.PENDING)
+        self.assertEqual(self.content_work.last_error_code, "broker_publish_failed")
+
+    def test_expired_dispatch_recovery_logs_previous_attempt_context(self):
+        from .sync_service import reconcile_insights_sync_work
+        from .tasks import sync_instagram_content_batch_task
+
+        self.make_expired_dispatch()
+
+        def publish(*, kwargs, task_id):
+            return SimpleNamespace(id=task_id)
+
+        with (
+            patch.object(sync_instagram_content_batch_task, "apply_async", side_effect=publish),
+            self.assertLogs("apps.insights.sync_lifecycle", level="INFO") as captured,
+        ):
+            result = reconcile_insights_sync_work()
+
+        self.assertEqual(result["published"], 1)
+        events = self.lifecycle_events(captured)
+        recovery = next(
+            event for event in events
+            if event["event"] == "INSIGHTS_WORK_RECONCILIATION_SELECTED"
+        )
+        self.assertEqual(recovery["recovery_reason"], "dispatch_expired")
+        self.assertEqual(recovery["previous_status"], InsightsSyncWorkStatus.DISPATCHED)
+        self.assertEqual(recovery["previous_task_id"], "previous-task")
+        self.assertIsNotNone(recovery["previous_dispatch_timestamp"])
+        self.assertEqual(recovery["recovery_attempt_number"], 2)
+        self.content_work.refresh_from_db()
+        self.assertEqual(self.content_work.dispatch_attempt, 2)
+        self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.DISPATCHED)
+
+    def test_received_task_that_cannot_claim_is_logged(self):
+        from .tasks import (
+            _claim_stage_work_with_logging,
+            _log_insights_task_received,
+            sync_instagram_content_batch_task,
+        )
+
+        task_id = "unclaimable-task"
+        request = SimpleNamespace(
+            name=sync_instagram_content_batch_task.name,
+            id=task_id,
+            kwargs={
+                "sync_state_id": str(self.state.id),
+                "work_id": str(self.content_work.id),
+                "stage": "content",
+                "generation": 1,
+                "dispatch_attempt": 1,
+                "dispatched_at": timezone.now().isoformat(),
+            },
+        )
+        with self.assertLogs("apps.insights.sync_lifecycle", level="INFO") as captured:
+            _log_insights_task_received(sender=sync_instagram_content_batch_task, request=request)
+            claim = _claim_stage_work_with_logging(
+                work_id=str(self.content_work.id),
+                generation=1,
+                sync_state_id=str(self.state.id),
+                stage="content",
+                task_id=task_id,
+                dispatch_attempt=1,
+            )
+
+        self.assertIsNone(claim)
+        events = self.lifecycle_events(captured)
+        self.assertTrue(any(event["event"] == "INSIGHTS_WORK_TASK_RECEIVED" for event in events))
+        failed = next(event for event in events if event["event"] == "INSIGHTS_WORK_CLAIM_FAILED")
+        self.assertEqual(failed["claim_outcome"], "not_claimed")
+        self.assertIn("claim_duration_ms", failed)
+
+    def test_recovery_retry_claim_and_task_completion_are_logged(self):
+        from .sync_service import reconcile_insights_sync_work
+        from .tasks import (
+            _claim_stage_work_with_logging,
+            _log_insights_task_completed,
+            sync_instagram_content_batch_task,
+        )
+
+        self.make_expired_dispatch()
+
+        def publish(*, kwargs, task_id):
+            return SimpleNamespace(id=task_id)
+
+        with (
+            patch.object(sync_instagram_content_batch_task, "apply_async", side_effect=publish),
+            self.assertLogs("apps.insights.sync_lifecycle", level="INFO") as captured,
+        ):
+            reconcile_insights_sync_work()
+            self.content_work.refresh_from_db()
+            task_id = self.content_work.celery_task_id
+            claim = _claim_stage_work_with_logging(
+                work_id=str(self.content_work.id),
+                generation=self.content_work.generation,
+                sync_state_id=str(self.state.id),
+                stage="content",
+                task_id=task_id,
+                dispatch_attempt=self.content_work.dispatch_attempt,
+            )
+            _log_insights_task_completed(
+                sender=sync_instagram_content_batch_task,
+                task_id=task_id,
+                state="SUCCESS",
+                kwargs={
+                    "sync_state_id": str(self.state.id),
+                    "work_id": str(self.content_work.id),
+                    "stage": "content",
+                    "generation": 1,
+                    "dispatch_attempt": 2,
+                },
+            )
+
+        self.assertIsNotNone(claim)
+        events = self.lifecycle_events(captured)
+        self.assertTrue(any(event["event"] == "INSIGHTS_WORK_RECONCILIATION_SELECTED" for event in events))
+        succeeded = next(event for event in events if event["event"] == "INSIGHTS_WORK_CLAIM_SUCCEEDED")
+        self.assertEqual(succeeded["claim_outcome"], "claimed")
+        completed = next(event for event in events if event["event"] == "INSIGHTS_WORK_TASK_COMPLETED")
+        self.assertEqual(completed["task_state"], "SUCCESS")
+        self.assertEqual(completed["task_id"], task_id)
+
+    def test_duplicate_delivery_after_recovery_cannot_claim_work_twice(self):
+        from .tasks import _claim_stage_work_with_logging
+
+        self.content_work.status = InsightsSyncWorkStatus.DISPATCHED
+        self.content_work.dispatch_attempt = 2
+        self.content_work.save(update_fields=("status", "dispatch_attempt", "updated_at"))
+
+        with self.assertLogs("apps.insights.sync_lifecycle", level="INFO") as captured:
+            first = _claim_stage_work_with_logging(
+                work_id=str(self.content_work.id), generation=1,
+                sync_state_id=str(self.state.id), stage="content",
+                task_id="recovery-delivery", dispatch_attempt=2,
+            )
+            self.content_work.refresh_from_db()
+            first_claim_token = self.content_work.claim_token
+            duplicate = _claim_stage_work_with_logging(
+                work_id=str(self.content_work.id), generation=1,
+                sync_state_id=str(self.state.id), stage="content",
+                task_id="duplicate-delivery", dispatch_attempt=2,
+            )
+
+        self.assertIsNotNone(first)
+        self.assertIsNone(duplicate)
+        self.content_work.refresh_from_db()
+        self.assertEqual(self.content_work.status, InsightsSyncWorkStatus.CLAIMED)
+        self.assertEqual(self.content_work.claim_token, first_claim_token)
+        outcomes = [event.get("claim_outcome") for event in self.lifecycle_events(captured)
+                    if event["event"].startswith("INSIGHTS_WORK_CLAIM_") and "claim_outcome" in event]
+        self.assertEqual(outcomes, ["claimed", "not_claimed"])

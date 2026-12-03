@@ -2,10 +2,14 @@ import os
 
 from celery import Celery
 
-os.environ.setdefault(
-    "DJANGO_SETTINGS_MODULE",
-    "config.settings",
-)
+selected_settings = os.environ.get("DJANGO_SETTINGS_MODULE")
+if selected_settings == "ci_settings" and os.environ.get("CI", "").lower() != "true":
+    os.environ["DJANGO_SETTINGS_MODULE"] = "config.settings.development"
+else:
+    os.environ.setdefault(
+        "DJANGO_SETTINGS_MODULE",
+        "config.settings.development",
+    )
 
 
 app = Celery(

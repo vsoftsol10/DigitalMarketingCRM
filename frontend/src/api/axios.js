@@ -1,5 +1,9 @@
 import axios from "axios";
 import { token } from "../utils/token";
+import {
+  isLoginRequest,
+  shouldRefreshAfter401,
+} from "./authRequestPolicy";
 
 let isRefreshing = false;
 let failedQueue = [];
@@ -28,7 +32,13 @@ api.interceptors.request.use(
   (config) => {
     const accessToken = token.getAccessToken();
 
-    if (accessToken) {
+    if (isLoginRequest(config)) {
+      if (config.headers) {
+        config.headers.delete?.("Authorization");
+        delete config.headers.Authorization;
+        delete config.headers.authorization;
+      }
+    } else if (accessToken) {
       config.headers.Authorization = `Bearer ${accessToken}`;
     }
 
@@ -47,7 +57,11 @@ api.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (
+      error.response?.status === 401
+      && shouldRefreshAfter401(originalRequest)
+      && !originalRequest._retry
+    ) {
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject });

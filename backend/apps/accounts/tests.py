@@ -125,6 +125,19 @@ class LoginRateLimitTests(SimpleTestCase):
         self.assertEqual(response.data["message"], "Invalid email or password.")
         self.assertIn("errors", response.data)
 
+    def test_failed_login_attempts_consume_the_account_rate_limit(self):
+        from rest_framework.exceptions import AuthenticationFailed
+
+        self.login_user.side_effect = AuthenticationFailed("Invalid email or password.")
+
+        responses = [
+            self.post_login("member@example.com")
+            for _ in range(6)
+        ]
+
+        self.assertEqual([response.status_code for response in responses], [401] * 5 + [429])
+        self.assertEqual(self.login_user.call_count, 5)
+
     def test_minute_limit_is_per_source_ip_and_normalized_account(self):
         responses = [
             self.post_login("Member@example.com" if index % 2 else " member@EXAMPLE.com ")

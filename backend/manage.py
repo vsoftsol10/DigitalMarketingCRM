@@ -7,8 +7,26 @@ import sys
 
 def main():
     """Run administrative tasks."""
-    # os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
-    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+    settings_argument = any(
+        argument == "--settings" or argument.startswith("--settings=")
+        for argument in sys.argv[1:]
+    )
+    is_test_command = len(sys.argv) > 1 and sys.argv[1] == "test"
+    selected_settings = os.environ.get("DJANGO_SETTINGS_MODULE")
+    is_ci = os.environ.get("CI", "").lower() == "true"
+
+    if (
+        not settings_argument
+        and not is_test_command
+        and not is_ci
+        and selected_settings == "ci_settings"
+    ):
+        os.environ["DJANGO_SETTINGS_MODULE"] = "config.settings.development"
+    else:
+        os.environ.setdefault(
+            "DJANGO_SETTINGS_MODULE",
+            "config.settings.development",
+        )
     try:
         from django.core.management import execute_from_command_line
     except ImportError as exc:

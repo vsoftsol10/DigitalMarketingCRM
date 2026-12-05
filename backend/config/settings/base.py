@@ -350,10 +350,10 @@ INSIGHTS_REQUESTS_PER_ACCOUNT_MAX_IN_FLIGHT = config(
 # ============================================================
 
 CELERY_BEAT_SCHEDULE = {
-    "daily-insights-dispatcher": {
-        "task": "apps.insights.tasks.daily_insights_dispatcher_task",
-        "schedule": crontab(hour=8, minute=0),
-    },
+    # "daily-insights-dispatcher": {
+    #     "task": "apps.insights.tasks.daily_insights_dispatcher_task",
+    #     "schedule": crontab(hour=8, minute=0),
+    # },
     "reconcile-insights-sync-work": {
         "task": "apps.insights.tasks.reconcile_insights_sync_work_task",
         "schedule": 60.0,
@@ -582,6 +582,61 @@ INSTAGRAM_TOKEN_REFRESH_WINDOW_SECONDS = config(
 
 GROQ_API_KEY = config("GROQ_API_KEY")
 GROQ_MODEL = config("GROQ_MODEL")
+GROQ_VISION_MODEL = config(
+    "GROQ_VISION_MODEL",
+    default="qwen/qwen3.8-27b",
+)
+
+AI_CAPTION_MAX_IMAGE_BYTES = config(
+    "AI_CAPTION_MAX_IMAGE_BYTES",
+    default=12 * 1024 * 1024,
+    cast=int,
+)
+AI_CAPTION_MAX_DATA_URL_BYTES = config(
+    "AI_CAPTION_MAX_DATA_URL_BYTES",
+    default=18_000_000,
+    cast=int,
+)
+AI_CAPTION_MAX_GROQ_REQUEST_BODY_BYTES = config(
+    "AI_CAPTION_MAX_GROQ_REQUEST_BODY_BYTES",
+    default=19_000_000,
+    cast=int,
+)
+AI_CAPTION_MAX_IMAGE_PIXELS = config(
+    "AI_CAPTION_MAX_IMAGE_PIXELS",
+    default=20_000_000,
+    cast=int,
+)
+AI_CAPTION_MAX_IMAGE_DIMENSION = config(
+    "AI_CAPTION_MAX_IMAGE_DIMENSION",
+    default=8_000,
+    cast=int,
+)
+AI_CAPTION_MAX_HISTORY_MESSAGES = config(
+    "AI_CAPTION_MAX_HISTORY_MESSAGES",
+    default=12,
+    cast=int,
+)
+AI_CAPTION_MAX_MESSAGE_LENGTH = config(
+    "AI_CAPTION_MAX_MESSAGE_LENGTH",
+    default=2_000,
+    cast=int,
+)
+AI_CAPTION_MAX_HASHTAGS = config(
+    "AI_CAPTION_MAX_HASHTAGS",
+    default=30,
+    cast=int,
+)
+AI_CAPTION_GROQ_TIMEOUT_SECONDS = config(
+    "AI_CAPTION_GROQ_TIMEOUT_SECONDS",
+    default=45,
+    cast=int,
+)
+AI_CAPTION_MAX_COMPLETION_TOKENS = config(
+    "AI_CAPTION_MAX_COMPLETION_TOKENS",
+    default=1_200,
+    cast=int,
+)
 
 
 # ============================================================
@@ -693,6 +748,11 @@ LOGGING = {
             "propagate": False,
         },
         "apps.reports.rendering": {
+            "handlers": ["report_error_console"],
+            "level": "ERROR",
+            "propagate": False,
+        },
+        "apps.ai.vision_client": {
             "handlers": ["report_error_console"],
             "level": "ERROR",
             "propagate": False,

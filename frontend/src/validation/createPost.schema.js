@@ -58,7 +58,7 @@ export const createPostSchema = z
     // PLATFORM CONTENT TYPES
     // ==========================================================
 
-    platform_content_types: z.record(z.string(), z.string()),
+    platform_content_types: z.record(z.string(), z.array(z.string())),
 
     // ==========================================================
     // MEDIA
@@ -220,9 +220,9 @@ export const createPostSchema = z
       // CONTENT TYPE REQUIRED
       // ----------------------------------------------------
 
-      const contentType = selectedContentTypes[platformId];
+      const contentTypes = selectedContentTypes[platformId];
 
-      if (!contentType) {
+      if (!Array.isArray(contentTypes) || contentTypes.length === 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
 
@@ -236,42 +236,51 @@ export const createPostSchema = z
         return;
       }
 
-      // ----------------------------------------------------
-      // CONTENT TYPE EXISTS
-      // ----------------------------------------------------
-
-      const contentTypeState = platformState.contentTypes?.find(
-        (item) => item.value === contentType,
-      );
-
-      if (!contentTypeState) {
+      if (new Set(contentTypes).size !== contentTypes.length) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-
           path: ["platform_content_types", platformId],
-
-          message:
-            "The selected content type is not supported on this platform.",
-        });
-
-        return;
-      }
-
-      // ----------------------------------------------------
-      // CONTENT TYPE COMPATIBILITY
-      // ----------------------------------------------------
-
-      if (!contentTypeState.available) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-
-          path: ["platform_content_types", platformId],
-
-          message:
-            contentTypeState.reason ||
-            "The selected content type is not compatible with the current media.",
+          message: "Duplicate content types are not allowed.",
         });
       }
+
+      contentTypes.forEach((contentType) => {
+        // ----------------------------------------------------
+        // CONTENT TYPE EXISTS
+        // ----------------------------------------------------
+        const contentTypeState = platformState.contentTypes?.find(
+          (item) => item.value === contentType,
+        );
+
+        if (!contentTypeState) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+
+            path: ["platform_content_types", platformId],
+
+            message:
+              "The selected content type is not supported on this platform.",
+          });
+
+          return;
+        }
+
+        // ----------------------------------------------------
+        // CONTENT TYPE COMPATIBILITY
+        // ----------------------------------------------------
+
+        if (!contentTypeState.available) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+
+            path: ["platform_content_types", platformId],
+
+            message:
+              contentTypeState.reason ||
+              "The selected content type is not compatible with the current media.",
+          });
+        }
+      });
     });
 
     // ========================================================

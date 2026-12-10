@@ -121,6 +121,16 @@ export function formatApiErrorMessage(error, { fallback = DEFAULT_FALLBACK } = {
     return finalizeMessage("Your session may have expired. Please sign in again.");
   }
 
+  if (status === 503) {
+    return finalizeMessage("The AI caption service is temporarily unavailable. Please try again shortly.");
+  }
+
+  if (!response && (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT")) {
+    return finalizeMessage(
+      "This request timed out while the server may still be processing it. Retry the same request to safely check for its result.",
+    );
+  }
+
   if (status >= 500) return finalizeMessage(SERVER_FALLBACK);
 
   const apiMessage = safeText(responseData?.message)

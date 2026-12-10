@@ -24,6 +24,7 @@ export default function SectionCard({
   title,
   description,
   children,
+  headerAction,
   compact = false,
 }) {
   const SectionIcon = sectionIcons[title];
@@ -41,44 +42,54 @@ export default function SectionCard({
       <Box
         sx={{
           display: "flex",
-          alignItems: "center",
+          flexDirection: headerAction ? { xs: "column", sm: "row" } : "row",
+          alignItems: headerAction ? { xs: "stretch", sm: "center" } : "center",
+          justifyContent: "space-between",
           gap: 1.5,
           mb: compact ? 1.75 : 2.25,
         }}
       >
-        {SectionIcon && (
-          <Box
-            aria-hidden="true"
-            sx={{
-              width: 38,
-              height: 38,
-              flexShrink: 0,
-              borderRadius: "11px",
-              display: "grid",
-              placeItems: "center",
-              color: "#6941D9",
-              background: "#F3F0FF",
-              border: "1px solid #E7E1FF",
-            }}
-          >
-            <SectionIcon sx={{ fontSize: 20 }} />
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minWidth: 0, flex: 1 }}>
+          {SectionIcon && (
+            <Box
+              aria-hidden="true"
+              sx={{
+                width: 38,
+                height: 38,
+                flexShrink: 0,
+                borderRadius: "11px",
+                display: "grid",
+                placeItems: "center",
+                color: "#6941D9",
+                background: "#F3F0FF",
+                border: "1px solid #E7E1FF",
+              }}
+            >
+              <SectionIcon sx={{ fontSize: 20 }} />
+            </Box>
+          )}
+          <Box sx={{ minWidth: 0 }}>
+            <Typography sx={{ ...TYPOGRAPHY.sectionTitle, color: "#17284D", fontSize: 17 }}>
+              {title}
+            </Typography>
+
+            <Typography
+              sx={{
+                ...TYPOGRAPHY.sectionDescription,
+                mt: 0.25,
+                color: "#71809F",
+              }}
+            >
+              {description}
+            </Typography>
+          </Box>
+        </Box>
+
+        {headerAction && (
+          <Box sx={{ flexShrink: 0, alignSelf: { xs: "flex-end", sm: "center" } }}>
+            {headerAction}
           </Box>
         )}
-        <Box sx={{ minWidth: 0 }}>
-          <Typography sx={{ ...TYPOGRAPHY.sectionTitle, color: "#17284D", fontSize: 17 }}>
-            {title}
-          </Typography>
-
-          <Typography
-            sx={{
-              ...TYPOGRAPHY.sectionDescription,
-              mt: 0.25,
-              color: "#71809F",
-            }}
-          >
-            {description}
-          </Typography>
-        </Box>
       </Box>
 
       {children}

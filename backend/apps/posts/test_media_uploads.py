@@ -1140,6 +1140,27 @@ class InstagramImageValidationTests(TestCase):
             expires_at=timezone.now() + timedelta(hours=1),
         )
 
+    def make_video_session(self, *, duration):
+        return MediaUploadSession.objects.create(
+            organization=self.organization,
+            created_by=self.user,
+            original_filename="video.mp4",
+            content_type="video/mp4",
+            media_type=PostMediaType.VIDEO,
+            expected_size=100,
+            bytes_uploaded=100,
+            cloudinary_public_id="post-media/instagram-video",
+            cloudinary_resource_type="video",
+            status=MediaUploadStatus.READY,
+            metadata={
+                "width": 1080,
+                "height": 1920,
+                "duration": duration,
+                "frame_rate": 30,
+            },
+            expires_at=timezone.now() + timedelta(hours=1),
+        )
+
     def validate(self, session, targets=None):
         validate_media_assets_for_targets(
             organization=self.organization,
@@ -1263,6 +1284,51 @@ class InstagramImageValidationTests(TestCase):
                     "timezone": "UTC",
                 },
             )
+        self.assertFalse(Post.objects.filter(organization=self.organization).exists())
+
+    def test_instagram_story_limit_still_applies_when_post_is_another_selected_target(self):
+        sessions = [
+            self.make_session(width=1080, height=1080),
+            self.make_session(width=1200, height=1500),
+        ]
+
+        with self.assertRaisesRegex(MediaUploadValidationError, "exactly one"):
+            create_post(
+                organization=self.organization,
+                created_by=self.user,
+                validated_data={
+                    "targets": [
+                        {"social_account": self.instagram.id, "content_type": "POST"},
+                        {"social_account": self.instagram.id, "content_type": "STORY"},
+                    ],
+                    "media_asset_ids": [str(session.id) for session in sessions],
+                    "caption": "Post and Story draft",
+                    "publish_type": PostPublishType.DRAFT,
+                    "timezone": "UTC",
+                },
+            )
+
+        self.assertFalse(Post.objects.filter(organization=self.organization).exists())
+
+    def test_instagram_reel_checks_still_apply_when_post_is_another_selected_target(self):
+        session = self.make_video_session(duration=2)
+
+        with self.assertRaisesRegex(ValueError, "Instagram Reels must be between"):
+            create_post(
+                organization=self.organization,
+                created_by=self.user,
+                validated_data={
+                    "targets": [
+                        {"social_account": self.instagram.id, "content_type": "POST"},
+                        {"social_account": self.instagram.id, "content_type": "REEL"},
+                    ],
+                    "media_asset_ids": [str(session.id)],
+                    "caption": "Post and Reel draft",
+                    "publish_type": PostPublishType.DRAFT,
+                    "timezone": "UTC",
+                },
+            )
+
         self.assertFalse(Post.objects.filter(organization=self.organization).exists())
 
     def test_png_format_is_accepted_for_instagram_carousel(self):

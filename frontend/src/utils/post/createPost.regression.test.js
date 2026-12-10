@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createPostSchema } from "../../validation/createPost.schema.js";
+import { buildCreatePostPayload } from "./createPostPayload.js";
+import { toggleContentTypeSelection } from "./contentTypeSelection.js";
 import {
   evaluatePlatform,
   getContentTypeStates,
@@ -41,6 +43,27 @@ test("one 9:16 PNG keeps Instagram Story available but not Post", () => {
   assert.equal(states.find((state) => state.value === "POST")?.available, false);
 });
 
+test("content type availability stays specific to each platform capability", () => {
+  const instagramTypes = getContentTypeStates({
+    platform: "INSTAGRAM",
+    media: [tallPng()],
+  });
+  const facebookTypes = getContentTypeStates({
+    platform: "FACEBOOK",
+    media: [tallPng()],
+  });
+  const linkedInTypes = getContentTypeStates({
+    platform: "LINKEDIN",
+    media: [validPng()],
+  });
+
+  assert.equal(instagramTypes.find((item) => item.value === "STORY")?.available, true);
+  assert.equal(instagramTypes.find((item) => item.value === "POST")?.available, false);
+  assert.equal(facebookTypes.find((item) => item.value === "STORY")?.available, true);
+  assert.equal(linkedInTypes.find((item) => item.value === "IMAGE")?.available, true);
+  assert.equal(linkedInTypes.some((item) => item.value === "REEL"), false);
+});
+
 test("an invalid-ratio image in a multi-image selection disables Instagram", () => {
   const media = [validPng("one.png"), validPng("two.png"), validPng("three.png"), tallPng()];
   assert.equal(evaluatePlatform({ platform: "INSTAGRAM", media }).available, false);
@@ -77,7 +100,7 @@ test("submit validation rejects selected Instagram with no valid content type", 
     organization: "org-1",
     platforms: ["INSTAGRAM"],
     social_account_ids: ["instagram-1"],
-    platform_content_types: { INSTAGRAM: "POST" },
+    platform_content_types: { INSTAGRAM: ["POST"] },
     media: [validPng("valid-one.png"), validPng("valid-two.png"), tallPng()],
     caption: "A test caption",
     ai_prompt: "",
@@ -92,6 +115,116 @@ test("submit validation rejects selected Instagram with no valid content type", 
 
   assert.equal(result.success, false);
   assert.ok(result.error.issues.some((issue) => issue.path[0] === "social_account_ids"));
+});
+
+test("content type selection toggles without losing other selections", () => {
+  const selected = ["POST"];
+  const withReel = toggleContentTypeSelection(selected, "REEL");
+  const withoutPost = toggleContentTypeSelection(withReel, "POST");
+
+  assert.deepEqual(withReel, ["POST", "REEL"]);
+  assert.deepEqual(withoutPost, ["REEL"]);
+  assert.deepEqual(toggleContentTypeSelection(["POST", "POST"], "REEL"), ["POST", "REEL"]);
+});
+
+test("payload expands platform selections to unique account/content-type targets", () => {
+  const payload = buildCreatePostPayload(
+    {
+      social_account_ids: ["instagram-1", "instagram-2", "instagram-1"],
+      platform_content_types: { INSTAGRAM: ["POST", "REEL", "POST"] },
+      media: [],
+      caption: "Caption",
+      publish_type: "DRAFT",
+      timezone: "Asia/Kolkata",
+    },
+    [
+      { id: "instagram-1", platform: "INSTAGRAM" },
+      { id: "instagram-2", platform: "INSTAGRAM" },
+    ],
+  );
+
+  assert.deepEqual(payload.targets, [
+    { social_account: "instagram-1", content_type: "POST" },
+    { social_account: "instagram-1", content_type: "REEL" },
+    { social_account: "instagram-2", content_type: "POST" },
+    { social_account: "instagram-2", content_type: "REEL" },
+  ]);
+});
+
+test("Facebook content types expand only to selected Facebook accounts", () => {
+  const payload = buildCreatePostPayload(
+    {
+      social_account_ids: ["facebook-1", "facebook-2", "instagram-1"],
+      platform_content_types: {
+        FACEBOOK: ["POST", "STORY"],
+        INSTAGRAM: ["STORY"],
+      },
+      media: [],
+      caption: "Caption",
+      publish_type: "DRAFT",
+      timezone: "Asia/Kolkata",
+    },
+    [
+      { id: "facebook-1", platform: "FACEBOOK" },
+      { id: "facebook-2", platform: "FACEBOOK" },
+      { id: "instagram-1", platform: "INSTAGRAM" },
+    ],
+  );
+
+  assert.deepEqual(payload.targets, [
+    { social_account: "facebook-1", content_type: "POST" },
+    { social_account: "facebook-1", content_type: "STORY" },
+    { social_account: "facebook-2", content_type: "POST" },
+    { social_account: "facebook-2", content_type: "STORY" },
+    { social_account: "instagram-1", content_type: "STORY" },
+  ]);
+});
+
+function validCreateForm(overrides = {}) {
+  return {
+    organization: "org-1",
+    platforms: ["INSTAGRAM"],
+    social_account_ids: ["instagram-1"],
+    platform_content_types: { INSTAGRAM: ["POST", "STORY"] },
+    media: [validPng()],
+    caption: "A test caption",
+    ai_prompt: "",
+    ai_tone: "PROFESSIONAL",
+    ai_length: "MEDIUM",
+    ai_include_emoji: true,
+    ai_include_hashtags: true,
+    ai_include_cta: true,
+    publish_type: "DRAFT",
+    timezone: "Asia/Kolkata",
+    ...overrides,
+  };
+}
+
+test("submit validation accepts multiple currently available Instagram content types", () => {
+  const result = createPostSchema.safeParse(validCreateForm());
+
+  assert.equal(result.success, true, result.success ? "" : JSON.stringify(result.error.issues));
+});
+
+test("submit validation keeps one available content type valid", () => {
+  const result = createPostSchema.safeParse(validCreateForm({
+    platform_content_types: { INSTAGRAM: ["POST"] },
+  }));
+
+  assert.equal(result.success, true, result.success ? "" : JSON.stringify(result.error.issues));
+});
+
+test("submit validation rejects each unavailable type and duplicate selections", () => {
+  const unsupported = createPostSchema.safeParse(validCreateForm({
+    platform_content_types: { INSTAGRAM: ["POST", "REEL"] },
+  }));
+  const duplicate = createPostSchema.safeParse(validCreateForm({
+    platform_content_types: { INSTAGRAM: ["POST", "POST"] },
+  }));
+
+  assert.equal(unsupported.success, false);
+  assert.equal(duplicate.success, false);
+  assert.ok(duplicate.error.issues.some((issue) => /Duplicate content types/.test(issue.message)));
 });
 
 const uploadPolicy = {

@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from celery.exceptions import Retry
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 from PIL import Image
@@ -26,7 +26,7 @@ from .publishing.exceptions import (
     PublishingValidationError,
 )
 from .publishing.meta import MetaPublisher
-from .serializers import PostCreateSerializer
+from .serializers import PostCreateSerializer, PostUpdateSerializer
 from .services import (
     create_post,
     delete_post,
@@ -36,6 +36,7 @@ from .services import (
     retry_post_target,
     schedule_post,
     schedule_post_target,
+    update_post,
     validate_target_accounts,
 )
 from .tasks import (
@@ -1048,6 +1049,253 @@ class PostCreationTests(TestCase):
         self.assertEqual(post.status, PostStatus.DRAFT)
         self.assertEqual(post.platforms.count(), 1)
         self.assertEqual(post.media.count(), 1)
+
+    def test_create_serializer_accepts_distinct_content_types_for_same_account(self):
+        serializer = PostCreateSerializer(data={
+            "targets": [
+                {"social_account": self.account.id, "content_type": "POST"},
+                {"social_account": self.account.id, "content_type": "REEL"},
+            ],
+            "publish_type": PostPublishType.DRAFT,
+        })
+
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+    def test_create_and_update_serializers_reject_duplicate_account_content_type_pairs(self):
+        targets = [
+            {"social_account": self.account.id, "content_type": "POST"},
+            {"social_account": self.account.id, "content_type": "post"},
+        ]
+
+        create_serializer = PostCreateSerializer(data={
+            "targets": targets,
+            "publish_type": PostPublishType.DRAFT,
+        })
+        update_serializer = PostUpdateSerializer(data={"targets": targets})
+
+        self.assertFalse(create_serializer.is_valid())
+        self.assertIn("targets", create_serializer.errors)
+        self.assertFalse(update_serializer.is_valid())
+        self.assertIn("targets", update_serializer.errors)
+
+    @patch("apps.posts.services.enqueue_post_publication")
+    def test_same_account_with_two_content_types_creates_separate_draft_targets(self, enqueue):
+        post = create_post(
+            organization=self.organization,
+            created_by=self.user,
+            validated_data={
+                "targets": [
+                    {"social_account": self.account.id, "content_type": "POST"},
+                    {"social_account": self.account.id, "content_type": "REEL"},
+                ],
+                "media": [],
+                "caption": "Two delivery formats",
+                "publish_type": PostPublishType.DRAFT,
+                "timezone": "Asia/Kolkata",
+            },
+        )
+
+        self.assertEqual(
+            list(post.platforms.order_by("content_type").values_list("content_type", flat=True)),
+            ["POST", "REEL"],
+        )
+        self.assertTrue(all(
+            target.status == PostStatus.DRAFT
+            for target in post.platforms.filter(is_deleted=False)
+        ))
+        enqueue.assert_not_called()
+
+    def test_platform_account_content_type_combinations_create_expected_target_count(self):
+        second_account = SocialAccount.objects.create(
+            organization=self.organization,
+            platform=SocialPlatform.FACEBOOK,
+            platform_account_id="page-2",
+            account_name="Second Page",
+        )
+        post = create_post(
+            organization=self.organization,
+            created_by=self.user,
+            validated_data={
+                "targets": [
+                    {"social_account": self.account.id, "content_type": "POST"},
+                    {"social_account": self.account.id, "content_type": "REEL"},
+                    {"social_account": second_account.id, "content_type": "POST"},
+                    {"social_account": second_account.id, "content_type": "REEL"},
+                ],
+                "media": [],
+                "caption": "Four delivery targets",
+                "publish_type": PostPublishType.DRAFT,
+                "timezone": "UTC",
+            },
+        )
+
+        self.assertEqual(post.platforms.count(), 4)
+        self.assertEqual(
+            set(post.platforms.values_list("social_account_id", "content_type")),
+            {
+                (self.account.id, "POST"),
+                (self.account.id, "REEL"),
+                (second_account.id, "POST"),
+                (second_account.id, "REEL"),
+            },
+        )
+
+    def test_database_constraint_rejects_duplicate_active_account_content_type_pair(self):
+        post = Post.objects.create(
+            organization=self.organization,
+            created_by=self.user,
+            publish_type=PostPublishType.DRAFT,
+            status=PostStatus.DRAFT,
+        )
+        PostPlatform.objects.create(
+            post=post,
+            social_account=self.account,
+            platform=SocialPlatform.FACEBOOK,
+            content_type="POST",
+        )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                PostPlatform.objects.create(
+                    post=post,
+                    social_account=self.account,
+                    platform=SocialPlatform.FACEBOOK,
+                    content_type="POST",
+                )
+
+    def test_draft_target_replacement_keeps_soft_deleted_history_and_adds_multiple_types(self):
+        post = create_post(
+            organization=self.organization,
+            created_by=self.user,
+            validated_data={
+                "targets": [{"social_account": self.account.id, "content_type": "POST"}],
+                "media": [],
+                "caption": "Draft replacement",
+                "publish_type": PostPublishType.DRAFT,
+                "timezone": "UTC",
+            },
+        )
+
+        update_post(
+            post=post,
+            validated_data={
+                "targets": [
+                    {"social_account": self.account.id, "content_type": "POST"},
+                    {"social_account": self.account.id, "content_type": "REEL"},
+                ],
+                "publish_type": PostPublishType.DRAFT,
+            },
+        )
+
+        self.assertEqual(post.platforms.filter(is_deleted=False).count(), 2)
+        self.assertEqual(post.platforms.filter(is_deleted=True).count(), 1)
+
+    @patch("apps.posts.services.validate_target_accounts")
+    def test_multi_target_schedule_marks_every_content_type_scheduled(self, _validate_targets):
+        future = timezone.localtime(timezone.now() + timedelta(hours=1))
+        post = create_post(
+            organization=self.organization,
+            created_by=self.user,
+            validated_data={
+                "targets": [
+                    {"social_account": self.account.id, "content_type": "POST"},
+                    {"social_account": self.account.id, "content_type": "REEL"},
+                ],
+                "media": [],
+                "caption": "Scheduled formats",
+                "publish_type": PostPublishType.SCHEDULE,
+                "publish_date": future.date(),
+                "publish_time": future.time(),
+                "timezone": "Asia/Kolkata",
+            },
+        )
+
+        targets = list(post.platforms.order_by("content_type"))
+        self.assertEqual(len(targets), 2)
+        self.assertTrue(all(target.status == PostStatus.SCHEDULED for target in targets))
+        self.assertTrue(all(target.scheduled_at == post.scheduled_at for target in targets))
+
+    @patch("apps.posts.tasks.publish_post_task.delay")
+    @patch("apps.posts.services.validate_target_accounts")
+    def test_schedule_dispatches_each_content_type_target_once(
+        self,
+        _validate_targets,
+        delay,
+    ):
+        future = timezone.localtime(timezone.now() + timedelta(hours=1))
+        post = create_post(
+            organization=self.organization,
+            created_by=self.user,
+            validated_data={
+                "targets": [
+                    {"social_account": self.account.id, "content_type": "POST"},
+                    {"social_account": self.account.id, "content_type": "REEL"},
+                ],
+                "media": [],
+                "caption": "Scheduled formats",
+                "publish_type": PostPublishType.SCHEDULE,
+                "publish_date": future.date(),
+                "publish_time": future.time(),
+                "timezone": "Asia/Kolkata",
+            },
+        )
+        post.scheduled_at = timezone.now() - timedelta(minutes=1)
+        post.save(update_fields=["scheduled_at"])
+        PostPlatform.objects.filter(post=post, is_deleted=False).update(
+            scheduled_at=timezone.now() - timedelta(minutes=1),
+        )
+
+        dispatch_due_posts_task.run()
+
+        self.assertEqual(delay.call_count, 2)
+        self.assertEqual(
+            {call.args[1] for call in delay.call_args_list},
+            {str(target.id) for target in post.platforms.filter(is_deleted=False)},
+        )
+        self.assertTrue(all(
+            target.status == PostStatus.PUBLISHING
+            for target in post.platforms.filter(is_deleted=False)
+        ))
+
+    @patch("apps.posts.tasks.get_publisher")
+    @patch("apps.posts.tasks.cache")
+    @patch("apps.posts.services.validate_target_accounts")
+    def test_publish_now_processes_each_multi_content_target_once(
+        self,
+        _validate_targets,
+        task_cache,
+        get_publisher,
+    ):
+        task_cache.add.return_value = True
+        post = create_post(
+            organization=self.organization,
+            created_by=self.user,
+            validated_data={
+                "targets": [
+                    {"social_account": self.account.id, "content_type": "POST"},
+                    {"social_account": self.account.id, "content_type": "REEL"},
+                ],
+                "media": [],
+                "caption": "Publish two formats",
+                "publish_type": PostPublishType.NOW,
+                "timezone": "UTC",
+            },
+        )
+        get_publisher.return_value.publish.side_effect = lambda *, post_platform: {
+            "external_post_id": f"published-{post_platform.content_type.lower()}"
+        }
+
+        publish_post_task.run(str(post.id))
+
+        self.assertEqual(get_publisher.return_value.publish.call_count, 2)
+        self.assertCountEqual(
+            [call.kwargs["post_platform"].content_type for call in get_publisher.return_value.publish.call_args_list],
+            ["POST", "REEL"],
+        )
+        self.assertTrue(all(
+            target.status == PostStatus.PUBLISHED
+            for target in post.platforms.filter(is_deleted=False)
+        ))
 
     @patch("apps.posts.services.validate_target_accounts")
     def test_create_schedule_sets_every_selected_target_scheduled(self, _validate_targets):

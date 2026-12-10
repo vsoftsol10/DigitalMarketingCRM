@@ -18,14 +18,33 @@ export function buildCreatePostPayload(data, accounts = []) {
   return {
     // The organization is intentionally omitted: the backend resolves it from
     // the organization-scoped endpoint URL.
-    targets: socialAccountIds.map((socialAccountId) => {
-      const platform = accountById.get(socialAccountId)?.platform || "";
+    targets: (() => {
+      const targets = [];
+      const targetKeys = new Set();
 
-      return {
-        social_account: socialAccountId,
-        content_type: platformContentTypes[platform] || "",
-      };
-    }),
+      socialAccountIds.forEach((socialAccountId) => {
+        const platform = accountById.get(socialAccountId)?.platform || "";
+        const rawContentTypes = platformContentTypes[platform];
+        const contentTypes = Array.isArray(rawContentTypes)
+          ? rawContentTypes
+          : rawContentTypes
+            ? [rawContentTypes]
+            : [];
+
+        contentTypes.forEach((contentType) => {
+          if (!contentType) return;
+          const targetKey = `${socialAccountId}:${contentType}`;
+          if (targetKeys.has(targetKey)) return;
+          targetKeys.add(targetKey);
+          targets.push({
+            social_account: socialAccountId,
+            content_type: contentType,
+          });
+        });
+      });
+
+      return targets;
+    })(),
 
     // ==========================================================
     // MEDIA

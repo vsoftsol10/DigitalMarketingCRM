@@ -21,6 +21,7 @@ import PlatformSection from "../../components/post/create/PlatformSection";
 import ContentTypeSection from "../../components/post/create/ContentTypeSection";
 import MediaUploadSection from "../../components/post/create/media/MediaUploadSection";
 import AICaptionSection from "../../components/post/create/AICaptionSection";
+import ImageCaptionAssistantDialog from "../../components/post/create/ai/ImageCaptionAssistantDialog";
 import CaptionSection from "../../components/post/create/CaptionSection";
 
 import LivePreviewSection from "../../components/post/create/LivePreviewSection";
@@ -75,6 +76,13 @@ export default function CreatePost() {
   const registerClearMedia = useCallback((clearMedia) => {
     clearMediaRef.current = clearMedia;
   }, []);
+
+  const handleUseImageCaption = useCallback((caption) => {
+    setValue("caption", caption, {
+      shouldDirty: true,
+      shouldValidate: true,
+    });
+  }, [setValue]);
 
   // ============================================================
   // PAGE DATA
@@ -246,7 +254,7 @@ export default function CreatePost() {
                 option.value === plannerPrefill.contentType && option.available,
             ),
         )
-        .map((platform) => [platform, plannerPrefill.contentType]),
+        .map((platform) => [platform, [plannerPrefill.contentType]]),
     );
 
     setValue("social_account_ids", selectedAccountIds, {
@@ -625,14 +633,18 @@ export default function CreatePost() {
                   AI CAPTION
               ============================================== */}
 
-              <AICaptionSection />
+              {/* <AICaptionSection />   */}
 
               {/* ==============================================
                   CAPTION
               ============================================== */}
 
               <Box ref={sectionRefs.caption}>
-                <CaptionSection />
+                <CaptionSection
+                  assistantEntry={(
+                    <ImageCaptionAssistantDialog onUseCaption={handleUseImageCaption} />
+                  )}
+                />
               </Box>
             </Box>
           </Grid>

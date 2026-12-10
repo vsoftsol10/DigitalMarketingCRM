@@ -334,6 +334,7 @@ class PostPlatform(BaseModel):
                 fields=[
                     "post",
                     "social_account",
+                    "content_type",
                 ],
                 condition=(
                     Q(
@@ -341,7 +342,7 @@ class PostPlatform(BaseModel):
                         social_account__isnull=False,
                     )
                 ),
-                name="unique_active_post_social_account",
+                name="unique_active_post_account_content_type",
             ),
         ]
 

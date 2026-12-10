@@ -244,7 +244,7 @@ DMC_RATE_LIMITS = {
     "media_upload_create": ((20, 60),),
     "media_upload_finalize": ((30, 60),),
     "media_upload_finalize_session": ((5, 60),),
-    "ai_caption_generate": ((5, 60), (50, 86400)),
+    "ai_caption_generate": ((5, 60), (100, 86400)),
     "publish_now": ((5, 60),),
     "publish_target_now": ((5, 60),),
     "publish_retry": ((3, 60), (20, 3600)),
@@ -587,9 +587,19 @@ GROQ_VISION_MODEL = config(
     default="qwen/qwen3.8-27b",
 )
 
+AI_CAPTION_MAX_RAW_IMAGE_BYTES = config(
+    "AI_CAPTION_MAX_RAW_IMAGE_BYTES",
+    default=30 * 1024 * 1024,
+    cast=int,
+)
 AI_CAPTION_MAX_IMAGE_BYTES = config(
     "AI_CAPTION_MAX_IMAGE_BYTES",
-    default=12 * 1024 * 1024,
+    default=14 * 1024 * 1024,
+    cast=int,
+)
+AI_CAPTION_MAX_NORMALIZED_IMAGE_BYTES = config(
+    "AI_CAPTION_MAX_NORMALIZED_IMAGE_BYTES",
+    default=AI_CAPTION_MAX_IMAGE_BYTES,
     cast=int,
 )
 AI_CAPTION_MAX_DATA_URL_BYTES = config(
@@ -629,6 +639,13 @@ AI_CAPTION_MAX_HASHTAGS = config(
 )
 AI_CAPTION_GROQ_TIMEOUT_SECONDS = config(
     "AI_CAPTION_GROQ_TIMEOUT_SECONDS",
+    default=45,
+    cast=int,
+)
+GEMINI_API_KEY = config("GEMINI_API_KEY", default="")
+GEMINI_MODEL = config("GEMINI_MODEL", default="gemini-3.5-flash-lite")
+AI_CAPTION_GEMINI_TIMEOUT_SECONDS = config(
+    "AI_CAPTION_GEMINI_TIMEOUT_SECONDS",
     default=45,
     cast=int,
 )
@@ -710,6 +727,28 @@ LOGGING = {
             "()": "django.utils.log.RequireDebugTrue",
         },
     },
+    "formatters": {
+        "gemini_diagnostic": {
+            "class": "config.log_filters.GeminiDiagnosticFormatter",
+            "format": (
+                "request_id=%(request_id)s "
+                "operation=%(operation)s "
+                "failure_category=%(failure_category)s "
+                "processing_stage=%(processing_stage)s "
+                "exception_class=%(exception_class)s "
+                "http_status=%(http_status)s "
+                "provider_status=%(provider_status)s "
+                "schema_field_paths=%(schema_field_paths)s "
+                "schema_reasons=%(schema_reasons)s "
+                "pydantic_error_paths=%(pydantic_error_paths)s "
+                "pydantic_error_types=%(pydantic_error_types)s "
+                "pydantic_error_kinds=%(pydantic_error_kinds)s"
+            ),
+        },
+        "gemini_performance": {
+            "class": "config.log_filters.GeminiPerformanceFormatter",
+        },
+    },
     "handlers": {
         "meta_diagnostics_console": {
             "class": "logging.StreamHandler",
@@ -725,6 +764,17 @@ LOGGING = {
             "class": "logging.StreamHandler",
             "level": "ERROR",
             "filters": ["credential_redaction"],
+        },
+        "gemini_diagnostic_console": {
+            "class": "logging.StreamHandler",
+            "level": "ERROR",
+            "filters": ["credential_redaction"],
+            "formatter": "gemini_diagnostic",
+        },
+        "gemini_performance_console": {
+            "class": "logging.StreamHandler",
+            "level": "INFO",
+            "formatter": "gemini_performance",
         },
         "insights_performance_console": {
             "class": "logging.StreamHandler",
@@ -755,6 +805,16 @@ LOGGING = {
         "apps.ai.vision_client": {
             "handlers": ["report_error_console"],
             "level": "ERROR",
+            "propagate": False,
+        },
+        "apps.ai.gemini_client": {
+            "handlers": ["gemini_diagnostic_console"],
+            "level": "ERROR",
+            "propagate": False,
+        },
+        "apps.ai.gemini_performance": {
+            "handlers": ["gemini_performance_console"],
+            "level": "INFO",
             "propagate": False,
         },
         "apps.insights.performance": {

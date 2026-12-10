@@ -55,7 +55,7 @@
 //   );
 // }
 
-import { Grid, Stack } from "@mui/material";
+import { FormHelperText, Grid, Stack } from "@mui/material";
 import { useState } from "react";
 
 import SectionCard from "../SectionCard";
@@ -66,6 +66,7 @@ import AILengthSelect from "./AILengthSelect";
 import AIContentOptions from "./AIContentOptions";
 import AIGenerateButton from "./AIGenerateButton";
 import AISuggestions from "./AISuggestions";
+import { TYPOGRAPHY } from "../../../../theme/typography";
 
 export default function AICaptionSection() {
   const [suggestions, setSuggestions] = useState([]);
@@ -78,8 +79,25 @@ export default function AICaptionSection() {
       description="Create a caption with AI based on your content and preferences."
     >
       <Stack spacing={2}>
-        {/* Prompt */}
-        <AIPromptField />
+        {/* Prompt composer and responsive helper/action footer */}
+        <Stack spacing={0.5}>
+          <AIPromptField />
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            spacing={1}
+            alignItems={{ sm: "center" }}
+            justifyContent="space-between"
+            sx={{ width: "100%", minWidth: 0 }}
+          >
+            <FormHelperText sx={{ ...TYPOGRAPHY.helperText, m: 0, flex: 1, minWidth: 0 }}>
+              Give AI enough context to create a relevant caption.
+            </FormHelperText>
+            <AIGenerateButton
+              setSuggestions={setSuggestions}
+              hasSuggestion={hasSuggestion}
+            />
+          </Stack>
+        </Stack>
 
         {/* Tone + Length */}
         <Grid container spacing={1.5}>
@@ -104,12 +122,6 @@ export default function AICaptionSection() {
 
         {/* AI options */}
         <AIContentOptions />
-
-        {/* Generate / Regenerate */}
-        <AIGenerateButton
-          setSuggestions={setSuggestions}
-          hasSuggestion={hasSuggestion}
-        />
 
         {/* Single AI result */}
         <AISuggestions suggestions={suggestions} />

@@ -20,7 +20,6 @@ export default function AIPromptField() {
       label="Describe your post"
       rows={3}
       placeholder="Describe your product, offer, campaign or idea..."
-      helperText="Give AI enough context to create a relevant caption."
     />
   );
 }

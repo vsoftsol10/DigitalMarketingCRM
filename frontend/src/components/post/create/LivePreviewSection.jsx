@@ -262,9 +262,12 @@ export default function LivePreviewSection({
   // CONTENT TYPE
   // ============================================================
 
-  const contentType = activePlatform
-    ? platformContentTypes[activePlatform] || ""
-    : "";
+  const previewContentTypes = activePlatform
+    ? platformContentTypes[activePlatform] || []
+    : [];
+  const contentType = Array.isArray(previewContentTypes)
+    ? previewContentTypes[0] || ""
+    : previewContentTypes;
 
   // ============================================================
   // RENDER

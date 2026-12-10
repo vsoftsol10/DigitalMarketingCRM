@@ -12,6 +12,8 @@ import FacebookRoundedIcon from "@mui/icons-material/FacebookRounded";
 import LinkedInIcon from "@mui/icons-material/LinkedIn";
 import YouTubeIcon from "@mui/icons-material/YouTube";
 import KeyboardArrowDownRoundedIcon from "@mui/icons-material/KeyboardArrowDownRounded";
+import CheckBoxOutlinedIcon from "@mui/icons-material/CheckBoxOutlined";
+import CheckBoxOutlineBlankOutlinedIcon from "@mui/icons-material/CheckBoxOutlineBlankOutlined";
 
 import toast from "react-hot-toast";
 
@@ -50,7 +52,7 @@ function formatLabel(value = "") {
 export default function PlatformContentTypeRow({
   platform,
   contentTypes = [],
-  value = "",
+  selectedValues = [],
   onChange,
   invalidSelection = false,
   invalidReason = "",
@@ -66,7 +68,9 @@ export default function PlatformContentTypeRow({
 
   const menuOpen = Boolean(anchorEl);
 
-  const selectedOption = contentTypes.find((item) => item.value === value);
+  const selectedOptions = contentTypes.filter((item) =>
+    selectedValues.includes(item.value),
+  );
 
   // ============================================================
   // OPEN
@@ -110,7 +114,7 @@ export default function PlatformContentTypeRow({
       onChange(option.value);
     }
 
-    handleClose();
+    // Keep the menu open so users can select or deselect several types.
   }
 
   // ============================================================
@@ -274,17 +278,17 @@ export default function PlatformContentTypeRow({
             sx={{
               fontSize: 13.5,
 
-              color: selectedOption
+              color: selectedOptions.length
                 ? "text.primary"
                 : invalidSelection
                   ? "error.main"
                   : "text.secondary",
 
-              fontWeight: selectedOption ? 500 : 400,
+              fontWeight: selectedOptions.length ? 500 : 400,
             }}
           >
-            {selectedOption
-              ? formatLabel(selectedOption.value)
+            {selectedOptions.length
+              ? selectedOptions.map((item) => formatLabel(item.value)).join(", ")
               : "Select Content Type"}
           </Typography>
 
@@ -369,8 +373,9 @@ export default function PlatformContentTypeRow({
             return (
               <MenuItem
                 key={option.value}
-                selected={option.value === value}
+                selected={selectedValues.includes(option.value)}
                 onClick={() => handleOptionClick(option)}
+                aria-disabled={!available}
                 sx={{
                   minHeight: 42,
 
@@ -414,6 +419,17 @@ export default function PlatformContentTypeRow({
                     gap: 2,
                   }}
                 >
+                  {selectedValues.includes(option.value) ? (
+                    <CheckBoxOutlinedIcon
+                      aria-hidden="true"
+                      sx={{ fontSize: 18, color: available ? "primary.main" : "text.disabled" }}
+                    />
+                  ) : (
+                    <CheckBoxOutlineBlankOutlinedIcon
+                      aria-hidden="true"
+                      sx={{ fontSize: 18, color: available ? "text.secondary" : "text.disabled" }}
+                    />
+                  )}
                   <Typography
                     sx={{
                       fontSize: 13.5,

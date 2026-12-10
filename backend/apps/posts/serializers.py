@@ -517,14 +517,17 @@ class PostCreateSerializer(
         value,
     ):
         """
-        Reject duplicate social-account targets.
+        Reject duplicate account/content-type delivery targets.
         """
 
-        social_account_ids = [str(item["social_account"]) for item in value]
+        target_pairs = [
+            (str(item["social_account"]), item.get("content_type", ""))
+            for item in value
+        ]
 
-        if len(social_account_ids) != len(set(social_account_ids)):
+        if len(target_pairs) != len(set(target_pairs)):
             raise serializers.ValidationError(
-                "The same social account cannot be targeted more than once."
+                "The same social account and content type cannot be targeted more than once."
             )
 
         return value
@@ -671,11 +674,14 @@ class PostUpdateSerializer(
         self,
         value,
     ):
-        social_account_ids = [str(item["social_account"]) for item in value]
+        target_pairs = [
+            (str(item["social_account"]), item.get("content_type", ""))
+            for item in value
+        ]
 
-        if len(social_account_ids) != len(set(social_account_ids)):
+        if len(target_pairs) != len(set(target_pairs)):
             raise serializers.ValidationError(
-                "The same social account cannot be targeted more than once."
+                "The same social account and content type cannot be targeted more than once."
             )
 
         return value

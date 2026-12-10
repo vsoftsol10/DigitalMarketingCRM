@@ -49,7 +49,7 @@ export default function AIGenerateButton({
   }
 
   return (
-    <>
+    <Box sx={{ width: { xs: "100%", sm: "auto" }, flexShrink: 0 }}>
       {error && (
         <Alert severity="error" sx={{ ...postAlertSx, mb: 1.5 }}>
           {formatApiErrorMessage(error, {
@@ -61,15 +61,28 @@ export default function AIGenerateButton({
         sx={{
           display: "flex",
           justifyContent: "flex-end",
-          mt: 0.5,
+          mt: 0.25,
+          px: 1,
+          py: 0.75,
+          border: "1px solid #E1E6EF",
+          borderRadius: "12px",
+          backgroundColor: "#FFFFFF",
         }}
       >
         <PrimaryButton
           type="button"
+          fullWidth={false}
           startIcon={hasSuggestion ? <RefreshRounded /> : <AutoAwesomeRounded />}
           loading={isPending}
           onClick={handleGenerate}
-          sx={{ ...postPrimaryButtonSx, width: "auto", minWidth: 0, minHeight: 40, px: 2.25, fontSize: 13.5 }}
+          sx={{
+            ...postPrimaryButtonSx,
+            width: "auto",
+            minWidth: 0,
+            minHeight: 38,
+            px: 1.75,
+            fontSize: 13,
+          }}
         >
           {isPending
             ? "Generating..."
@@ -78,6 +91,6 @@ export default function AIGenerateButton({
               : "Generate Caption"}
         </PrimaryButton>
       </Box>
-    </>
+    </Box>
   );
 }

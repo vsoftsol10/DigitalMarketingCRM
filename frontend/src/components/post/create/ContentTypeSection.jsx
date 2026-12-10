@@ -13,6 +13,7 @@ import { getPlatformStates } from "../../../utils/post/platformCapability.utils"
 
 import { TYPOGRAPHY } from "../../../theme/typography";
 import { postAlertSx } from "./postUiSx";
+import { toggleContentTypeSelection } from "../../../utils/post/contentTypeSelection";
 
 export default function ContentTypeSection({ platforms = [] }) {
   const {
@@ -83,10 +84,18 @@ export default function ContentTypeSection({ platforms = [] }) {
     // VALID OPTION
     // ----------------------------------------------------------
 
-    setValue(`platform_content_types.${platformId}`, contentType, {
-      shouldDirty: true,
-      shouldValidate: true,
-    });
+    const currentSelection = Array.isArray(platformContentTypes[platformId])
+      ? platformContentTypes[platformId]
+      : [];
+
+    setValue(
+      `platform_content_types.${platformId}`,
+      toggleContentTypeSelection(currentSelection, contentType),
+      {
+        shouldDirty: true,
+        shouldValidate: true,
+      },
+    );
   }
 
   // ============================================================
@@ -134,11 +143,15 @@ export default function ContentTypeSection({ platforms = [] }) {
 
           const contentTypes = platformState?.contentTypes || [];
 
-          const value = platformContentTypes[platform.id] || "";
+          const value = Array.isArray(platformContentTypes[platform.id])
+            ? platformContentTypes[platform.id]
+            : [];
 
-          const currentOption = contentTypes.find(
-            (item) => item.value === value,
-          );
+          const invalidOptions = value
+            .map((contentType) =>
+              contentTypes.find((item) => item.value === contentType),
+            )
+            .filter((item) => !item || !item.available);
 
           // ==================================================
           // RHF / ZOD ERROR
@@ -151,7 +164,7 @@ export default function ContentTypeSection({ platforms = [] }) {
           // ==================================================
 
           const capabilityError = Boolean(
-            value && (!currentOption || !currentOption.available),
+            invalidOptions.length,
           );
 
           // ==================================================
@@ -166,7 +179,7 @@ export default function ContentTypeSection({ platforms = [] }) {
 
           const errorMessage =
             fieldError?.message ||
-            currentOption?.reason ||
+            invalidOptions[0]?.reason ||
             platformState?.reason ||
             "Please select a valid content type.";
 
@@ -181,7 +194,7 @@ export default function ContentTypeSection({ platforms = [] }) {
               key={platform.id}
               platform={platform}
               contentTypes={contentTypes}
-              value={value}
+              selectedValues={value}
               onChange={(nextContentType) =>
                 handleContentTypeChange(platform.id, nextContentType)
               }

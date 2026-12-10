@@ -27,13 +27,14 @@ import CaptionEditor from "./CaptionEditor";
 import CaptionToolbar from "./CaptionToolbar";
 import CaptionStats from "./CaptionStats";
 
-export default function CaptionSection() {
+export default function CaptionSection({ assistantEntry }) {
   return (
     <SectionCard
       title="Caption"
       description="Write, edit or refine the caption for your post."
+      headerAction={assistantEntry}
     >
-      <Stack spacing={1.25}>
+      <Stack spacing={1.5}>
         <CaptionEditor />
 
         <CaptionToolbar />

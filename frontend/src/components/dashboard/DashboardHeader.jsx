@@ -14,6 +14,7 @@ export default function DashboardHeader({
     <Box
       sx={{
         mb: 0,
+        minWidth: 0,
         display: "flex",
         justifyContent: "space-between",
         alignItems: { xs: "stretch", sm: "center" },
@@ -23,13 +24,14 @@ export default function DashboardHeader({
     >
       {/* Left */}
 
-      <Box>
+      <Box sx={{ minWidth: 0, flex: 1 }}>
         <Typography
           sx={{
             ...TYPOGRAPHY.pageTitle,
-            fontSize: { xs: 30, md: 32 },
+            fontSize: { xs: 26, sm: 30, md: 32 },
             lineHeight: 1.15,
             color: "#172554",
+            overflowWrap: "anywhere",
           }}
         >
           {title}
@@ -40,6 +42,7 @@ export default function DashboardHeader({
             ...TYPOGRAPHY.pageDescription,
             mt: 0.8,
             color: "#64748B",
+            overflowWrap: "anywhere",
           }}
         >
           {description}
@@ -54,6 +57,10 @@ export default function DashboardHeader({
         onClick={onButtonClick}
         sx={{
           height: 48,
+          width: { xs: "100%", sm: "auto" },
+          minWidth: 0,
+          flexShrink: 0,
+          whiteSpace: "normal",
           px: 2.5,
           borderRadius: "14px",
 

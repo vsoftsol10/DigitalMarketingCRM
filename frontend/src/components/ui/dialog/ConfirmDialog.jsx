@@ -154,6 +154,15 @@ export default function ConfirmDialog({
           ...(organizationStyle && organizationDialogPaperSx),
           ...(plannerStyle && plannerDialogPaperSx),
           ...(crmStyle && crmDialogPaperSx),
+          "@media (max-width: 599.95px)": {
+            width: "calc(100vw - 24px)",
+            maxWidth: "calc(100vw - 24px)",
+            maxHeight: "calc(100dvh - 24px)",
+            m: 1.5,
+            boxSizing: "border-box",
+            display: "flex",
+            flexDirection: "column",
+          },
         },
       }}
     >
@@ -179,11 +188,19 @@ export default function ConfirmDialog({
           ...(organizationStyle && organizationDialogTitleSx),
           ...(plannerStyle && plannerDialogTitleSx),
           ...(crmStyle && crmDialogTitleSx),
+          "@media (max-width: 599.95px)": {
+            flex: "0 0 auto",
+            minWidth: 0,
+            gap: 1,
+            px: 2,
+            py: 1.75,
+            overflowWrap: "anywhere",
+          },
         }}
       >
         {title}
 
-        <IconButton onClick={onClose} size="small">
+        <IconButton aria-label="Close dialog" onClick={onClose} size="small" sx={{ "@media (max-width: 599.95px)": { minWidth: 44, minHeight: 44 } }}>
           <CloseRoundedIcon />
         </IconButton>
       </DialogTitle>
@@ -200,6 +217,15 @@ export default function ConfirmDialog({
           ...(organizationStyle && organizationDialogContentSx),
           ...(plannerStyle && plannerDialogContentSx),
           ...(crmStyle && crmDialogContentSx),
+          "@media (max-width: 599.95px)": {
+            flex: "1 1 auto",
+            minWidth: 0,
+            minHeight: 0,
+            px: 2,
+            py: 2,
+            overflowY: "auto",
+            overflowWrap: "anywhere",
+          },
         }}
       >
         <Typography
@@ -207,6 +233,7 @@ export default function ConfirmDialog({
             ...TYPOGRAPHY.body,
             color: "#475569",
             lineHeight: 1.8,
+            "@media (max-width: 599.95px)": { overflowWrap: "anywhere" },
           }}
         >
           {message}{" "}
@@ -235,6 +262,23 @@ export default function ConfirmDialog({
           ...(organizationStyle && organizationDialogActionsSx),
           ...(plannerStyle && plannerDialogActionsSx),
           ...(crmStyle && crmDialogActionsSx),
+          "@media (max-width: 599.95px)": {
+            flex: "0 0 auto",
+            flexWrap: "wrap",
+            px: 2,
+            py: 1.5,
+            gap: 1,
+            "& > .MuiButton-root": {
+              flex: "1 1 120px",
+              minWidth: 0,
+              maxWidth: "100%",
+              minHeight: 44,
+              height: "auto",
+              whiteSpace: "normal",
+              overflowWrap: "anywhere",
+              lineHeight: 1.35,
+            },
+          },
         }}
       >
         <Button

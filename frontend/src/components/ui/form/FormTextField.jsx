@@ -3,6 +3,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import { useTheme } from "@mui/material/styles";
 
 import {
   Controller,
@@ -19,6 +20,7 @@ export default function FormTextField({
   helperText,
   ...props
 }) {
+  const theme = useTheme();
   const {
     control,
   } = useFormContext();
@@ -31,9 +33,9 @@ export default function FormTextField({
         field,
         fieldState,
       }) => (
-        <Stack spacing={1}>
+        <Stack spacing={{ xs: 0.75, sm: 1 }} sx={{ minWidth: 0, width: "100%" }}>
           {label && (
-            <Typography sx={TYPOGRAPHY.inputLabel}>
+            <Typography sx={{ ...TYPOGRAPHY.inputLabel, "@media (max-width: 599.95px)": { overflowWrap: "anywhere" } }}>
               {label}
 
               {required && (
@@ -62,7 +64,7 @@ export default function FormTextField({
             {...props}
             sx={{
               "& .MuiOutlinedInput-root": {
-                height: 52,
+              height: { xs: 48, sm: 52 },
                 borderRadius: "12px",
 
                 "& fieldset": {
@@ -77,6 +79,13 @@ export default function FormTextField({
                   borderColor: "#2563EB",
                   borderWidth: 2,
                 },
+                ...(fieldState.error
+                  ? {
+                      "&.Mui-error .MuiOutlinedInput-notchedOutline, &.Mui-error:hover .MuiOutlinedInput-notchedOutline, &.Mui-error.Mui-focused .MuiOutlinedInput-notchedOutline": {
+                        borderColor: theme.palette.error.main,
+                      },
+                    }
+                  : {}),
               },
 
               "& input": TYPOGRAPHY.body,
@@ -84,6 +93,20 @@ export default function FormTextField({
               "& .MuiFormHelperText-root": {
                 ...TYPOGRAPHY.helperText,
                 ml: 0,
+                maxWidth: "100%",
+                whiteSpace: "normal",
+                overflowWrap: "anywhere",
+              },
+              ...(fieldState.error
+                ? {
+                    "& .MuiFormHelperText-root.Mui-error": {
+                      color: theme.palette.error.main,
+                    },
+                  }
+                : {}),
+              "@media (max-width: 599.95px)": {
+                minWidth: 0,
+                width: "100%",
               },
             }}
           />

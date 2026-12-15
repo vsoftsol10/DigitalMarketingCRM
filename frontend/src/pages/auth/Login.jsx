@@ -12,6 +12,7 @@ export default function Login() {
         elevation={0}
         sx={{
           width: "100%",
+          minWidth: 0,
           maxWidth: 440,
           mx: "auto",
           p: { xs: 3.5, sm: 5 },
@@ -43,6 +44,7 @@ export default function Login() {
             color: tokens.color.textPrimary,
             lineHeight: 1.25,
             mb: 0.75,
+            overflowWrap: "anywhere",
           }}
         >
           Sign in to your workspace
@@ -53,6 +55,7 @@ export default function Login() {
             color: tokens.color.textMuted,
             fontSize: { xs: "0.85rem", sm: "0.9rem" },
             mb: 4,
+            overflowWrap: "anywhere",
           }}
         >
           Manage every client's social accounts and export insights

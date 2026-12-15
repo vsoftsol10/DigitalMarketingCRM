@@ -39,18 +39,18 @@ export default function NotificationItem({ notification, onClick }) {
   }
 
   return (
-    <Box onClick={handleClick} sx={{ display: "flex", alignItems: "flex-start", gap: 1.5, px: 1.5, py: 1.35, borderRadius: "14px", border: "1px solid #F1F3F8", cursor: isClickable ? "pointer" : "default", transition: "0.2s", "&:hover": isClickable ? { bgcolor: "#F8FAFC", borderColor: "#E2E8F0" } : {} }}>
+    <Box onClick={handleClick} sx={{ display: { xs: "grid", sm: "flex" }, gridTemplateColumns: { xs: "auto minmax(0, 1fr)", sm: "none" }, alignItems: "flex-start", gap: 1.5, px: 1.5, py: 1.35, minWidth: 0, borderRadius: "14px", border: "1px solid #F1F3F8", cursor: isClickable ? "pointer" : "default", transition: "0.2s", "&:hover": isClickable ? { bgcolor: "#F8FAFC", borderColor: "#E2E8F0" } : {} }}>
       <NotificationIcon type={notification.type} />
-      <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography sx={{ fontSize: 15, fontWeight: 600, lineHeight: 1.3, color: "#1E293B" }}>{notification.title}</Typography>
+      <Box sx={{ flex: 1, minWidth: 0, gridColumn: { xs: "2", sm: "auto" } }}>
+        <Typography sx={{ fontSize: 15, fontWeight: 600, lineHeight: 1.3, color: "#1E293B", overflowWrap: "anywhere" }}>{notification.title}</Typography>
         <Typography sx={{ mt: 0.3, fontSize: 13, color: "#64748B", lineHeight: 1.45, overflowWrap: "anywhere" }}>{organizationName}</Typography>
         {isFailedPostNotification && postSummary && <Typography sx={{ mt: 0.4, fontSize: 13, color: "#475569", lineHeight: 1.45, overflowWrap: "anywhere" }}>{postSummary}</Typography>}
-        {isFailedPostNotification && targetSummary && <Typography sx={{ mt: 0.35, fontSize: 12, color: "#94A3B8", lineHeight: 1.4 }}>{targetSummary}</Typography>}
+        {isFailedPostNotification && targetSummary && <Typography sx={{ mt: 0.35, fontSize: 12, color: "#94A3B8", lineHeight: 1.4, overflowWrap: "anywhere" }}>{targetSummary}</Typography>}
         {isFailedPostNotification && notification.failure_reason && <Typography sx={{ mt: 0.35, fontSize: 12, color: "#64748B", lineHeight: 1.4, overflowWrap: "anywhere" }}>{notification.failure_reason}</Typography>}
-        {isSubscriptionNotification && subscriptionSummary && <Typography sx={{ mt: 0.4, fontSize: 12, color: "#64748B", lineHeight: 1.4 }}>{subscriptionSummary}</Typography>}
+        {isSubscriptionNotification && subscriptionSummary && <Typography sx={{ mt: 0.4, fontSize: 12, color: "#64748B", lineHeight: 1.4, overflowWrap: "anywhere" }}>{subscriptionSummary}</Typography>}
       </Box>
-      <Box sx={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 0.5, flexShrink: 0 }}>
-        <Typography sx={{ fontSize: 12, fontWeight: 500, color: "#94A3B8", whiteSpace: "nowrap" }}>{formatActivityDate(notification.created_at)}</Typography>
+      <Box sx={{ display: "flex", flexDirection: { xs: "row", sm: "column" }, justifyContent: { xs: "space-between", sm: "flex-start" }, alignItems: { xs: "center", sm: "flex-end" }, gap: 0.5, flexShrink: 0, minWidth: 0, gridColumn: { xs: "2", sm: "auto" }, width: { xs: "100%", sm: "auto" } }}>
+        <Typography sx={{ fontSize: 12, fontWeight: 500, color: "#94A3B8", whiteSpace: { xs: "normal", sm: "nowrap" }, overflowWrap: "anywhere", textAlign: { xs: "left", sm: "right" } }}>{formatActivityDate(notification.created_at)}</Typography>
         {isClickable && <IconButton size="small" sx={{ color: "#94A3B8", p: 0.25 }}><ArrowForwardRoundedIcon sx={{ fontSize: 18 }} /></IconButton>}
       </Box>
     </Box>

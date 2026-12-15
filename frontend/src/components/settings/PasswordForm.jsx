@@ -138,7 +138,7 @@ export default function PasswordForm({
 
   return (
     <Box component="form" onSubmit={handleSubmit(handleFormSubmit)} noValidate>
-      <Stack spacing={3}>
+      <Stack spacing={{ xs: 2, sm: 3 }}>
         {/* ======================================
             API ERROR
         ====================================== */}

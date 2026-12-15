@@ -8,6 +8,7 @@ export default function StatsCards({ items = [] }) {
       {items.map((item) => (
         <Grid
           key={item.title}
+          sx={{ minWidth: 0 }}
           size={{ xs: 12, sm: 6, lg: 3 }}
         >
           <DashboardStatCard

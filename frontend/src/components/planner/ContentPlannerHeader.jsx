@@ -14,18 +14,19 @@ export default function ContentPlannerHeader({ onCreateIdea }) {
         alignItems: "flex-start",
         flexWrap: "wrap",
         gap: 2,
-        mb: 4,
+        mb: { xs: 2.5, sm: 4 },
       }}
     >
       {/* Left */}
 
       <Box sx={{ minWidth: 0 }}>
-        <Typography sx={TYPOGRAPHY.pageTitle}>Content Planner</Typography>
+        <Typography sx={{ ...TYPOGRAPHY.pageTitle, overflowWrap: "anywhere" }}>Content Planner</Typography>
 
         <Typography
           sx={{
             ...TYPOGRAPHY.pageDescription,
-            mt: 1,
+            mt: { xs: 0.5, sm: 1 },
+            overflowWrap: "anywhere",
           }}
         >
           Plan and organize social media content.
@@ -34,7 +35,7 @@ export default function ContentPlannerHeader({ onCreateIdea }) {
 
       {/* Right */}
 
-      <Stack direction="row" spacing={2} sx={{ width: { xs: "100%", sm: "auto" } }}>
+      <Stack direction="row" spacing={{ xs: 1, sm: 2 }} sx={{ width: "auto", minWidth: 0 }}>
         {/* <Button
           variant="outlined"
           startIcon={<CalendarMonthOutlinedIcon />}
@@ -67,11 +68,13 @@ export default function ContentPlannerHeader({ onCreateIdea }) {
           startIcon={<AddRoundedIcon />}
           onClick={onCreateIdea}
           sx={{
-            height: 48,
-            px: 2.8,
+            height: { xs: "auto", sm: 48 },
+            minHeight: 44,
+            px: { xs: 1.75, sm: 2.8 },
+            py: { xs: 0.75, sm: 0 },
             ...TYPOGRAPHY.formButton,
             ...plannerPrimaryButtonSx,
-            width: { xs: "100%", sm: "auto" },
+            width: "auto",
           }}
         >
           New Idea

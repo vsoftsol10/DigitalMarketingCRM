@@ -4,17 +4,17 @@ export const TYPOGRAPHY = {
   // ==========================
 
   pageTitle: {
-    fontSize: "34px",
+    fontSize: { xs: "26px", sm: "30px", md: "34px" },
     fontWeight: 700,
-    lineHeight: "42px",
+    lineHeight: { xs: "32px", sm: "38px", md: "42px" },
     letterSpacing: "-0.02em",
     color: "#1E293B",
   },
 
   pageDescription: {
-    fontSize: "15px",
+    fontSize: { xs: "13px", sm: "15px" },
     fontWeight: 400,
-    lineHeight: "24px",
+    lineHeight: { xs: "20px", sm: "24px" },
     color: "#64748B",
   },
 
@@ -50,9 +50,9 @@ export const TYPOGRAPHY = {
   },
 
   statValue: {
-    fontSize: "30px",
+    fontSize: { xs: "26px", sm: "30px" },
     fontWeight: 700,
-    lineHeight: "36px",
+    lineHeight: { xs: "32px", sm: "36px" },
     letterSpacing: "-0.02em",
     color: "#1E293B",
   },
@@ -123,9 +123,9 @@ export const TYPOGRAPHY = {
   // ==========================
 
   sectionTitle: {
-    fontSize: "18px",
+    fontSize: { xs: "16px", sm: "18px" },
     fontWeight: 700,
-    lineHeight: "28px",
+    lineHeight: { xs: "22px", sm: "28px" },
     color: "#1E293B",
   },
 

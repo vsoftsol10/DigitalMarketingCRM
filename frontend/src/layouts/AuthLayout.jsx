@@ -321,6 +321,7 @@ function InsightCard({ metric, delayMs }) {
       spacing={2}
       sx={{
         p: 2,
+        minWidth: 0,
         borderRadius: 3,
         bgcolor: "rgba(255,255,255,0.035)",
         border: "1px solid rgba(255,255,255,0.08)",
@@ -355,11 +356,10 @@ function InsightCard({ metric, delayMs }) {
         >
           {metric.format(value)}
         </Typography>
-        <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.25 }}>
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0, mt: 0.25, flexWrap: { md: "wrap", lg: "nowrap" } }}>
           <Typography
             variant="caption"
-            sx={{ color: tokens.color.textOnDarkMuted }}
-            noWrap
+            sx={{ minWidth: 0, color: tokens.color.textOnDarkMuted, overflowWrap: "anywhere" }}
           >
             {metric.label}
           </Typography>
@@ -402,6 +402,7 @@ export default function AuthLayout({ children }) {
       <Box
         sx={{
           minHeight: "100dvh",
+          minWidth: 0,
           display: "flex",
           flexDirection: { xs: "column", md: "row" },
           bgcolor: tokens.color.formBg,
@@ -549,7 +550,7 @@ export default function AuthLayout({ children }) {
             py: { xs: 4, md: 4 },
           }}
         >
-          <Box sx={{ width: "100%" }}>{children}</Box>
+          <Box sx={{ width: "100%", minWidth: 0 }}>{children}</Box>
         </Box>
       </Box>
     </>

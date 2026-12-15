@@ -63,6 +63,7 @@ export default function LoginForm() {
             mb: 3,
             borderRadius: 2,
             fontSize: "0.875rem",
+            overflowWrap: "anywhere",
           }}
         >
           {loginErrorMessage}
@@ -120,6 +121,7 @@ export default function LoginForm() {
                   edge="end"
                   disabled={isSubmitting}
                   size="small"
+                  sx={{ width: 44, height: 44, flexShrink: 0 }}
                 >
                   {showPassword ? (
                     <VisibilityOff sx={{ fontSize: 20 }} />
@@ -148,6 +150,7 @@ export default function LoginForm() {
           disabled={isSubmitting}
           sx={{
             mt: 1,
+            minHeight: 48,
             py: 1.4,
             borderRadius: 2,
             fontWeight: 600,

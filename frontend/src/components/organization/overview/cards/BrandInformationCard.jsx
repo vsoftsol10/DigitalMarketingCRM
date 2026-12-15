@@ -316,7 +316,7 @@ export default function BrandInformationCard({ organization }) {
     >
       <CardContent
         sx={{
-          p: 4,
+          p: { xs: 2, sm: 3, md: 4 },
         }}
       >
         {/* =====================================================
@@ -329,7 +329,7 @@ export default function BrandInformationCard({ organization }) {
           sx={{
             ...TYPOGRAPHY.sectionDescription,
             mt: 0.5,
-            mb: 4,
+            mb: { xs: 2, md: 4 },
           }}
         >
           Organization identity and information
@@ -339,7 +339,7 @@ export default function BrandInformationCard({ organization }) {
             INFORMATION GRID
         ===================================================== */}
 
-        <Grid container spacing={4}>
+        <Grid container spacing={{ xs: 2, sm: 3, md: 4 }}>
           {information.map((item) => {
             const Icon = item.icon;
 
@@ -350,8 +350,9 @@ export default function BrandInformationCard({ organization }) {
                   xs: 12,
                   md: 6,
                 }}
+                sx={{ minWidth: 0 }}
               >
-                <Stack direction="row" spacing={2} alignItems="center">
+                <Stack direction="row" spacing={2} alignItems={{ xs: "flex-start", sm: "center" }} sx={{ minWidth: 0 }}>
                   <Icon
                     sx={{
                       color: "#94A3B8",
@@ -375,9 +376,10 @@ export default function BrandInformationCard({ organization }) {
                         ...TYPOGRAPHY.body,
                         mt: 0.3,
                         fontWeight: 500,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
+                        overflow: { xs: "visible", sm: "hidden" },
+                        textOverflow: { xs: "clip", sm: "ellipsis" },
+                        whiteSpace: { xs: "normal", sm: "nowrap" },
+                        overflowWrap: { xs: "anywhere", sm: "normal" },
                       }}
                     >
                       {item.value}
@@ -395,7 +397,7 @@ export default function BrandInformationCard({ organization }) {
 
         <Divider
           sx={{
-            my: 4,
+            my: { xs: 2.5, md: 4 },
           }}
         />
 
@@ -412,8 +414,9 @@ export default function BrandInformationCard({ organization }) {
         <Typography
           sx={{
             ...TYPOGRAPHY.body,
-            lineHeight: 1.8,
+            lineHeight: { xs: 1.55, sm: 1.8 },
             color: "#334155",
+            overflowWrap: "anywhere",
           }}
         >
           {organization?.description || "-"}
@@ -425,7 +428,7 @@ export default function BrandInformationCard({ organization }) {
 
         <Divider
           sx={{
-            my: 4,
+            my: { xs: 2.5, md: 4 },
           }}
         />
 

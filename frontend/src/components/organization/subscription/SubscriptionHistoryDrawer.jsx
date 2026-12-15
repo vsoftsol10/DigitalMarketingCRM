@@ -44,7 +44,8 @@ export default function SubscriptionHistoryDrawer({
 
           maxWidth: "100vw",
 
-          height: "100vh",
+          height: "100dvh",
+          maxHeight: "100dvh",
 
           borderRadius: 0,
 
@@ -63,8 +64,8 @@ export default function SubscriptionHistoryDrawer({
 
       <Box
         sx={{
-          px: 3,
-          py: 2.5,
+          px: { xs: 2, sm: 3 },
+          py: { xs: 2, sm: 2.5 },
 
           borderBottom: "1px solid #E5E9F1",
           background: "#FFFFFF",
@@ -184,8 +185,8 @@ export default function SubscriptionHistoryDrawer({
 
           overflowY: "auto",
 
-          px: 3,
-          py: 3,
+          px: { xs: 2, sm: 3 },
+          py: { xs: 2, sm: 3 },
 
           "&::-webkit-scrollbar": {
             width: 7,

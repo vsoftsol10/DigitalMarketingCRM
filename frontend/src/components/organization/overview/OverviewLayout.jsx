@@ -14,7 +14,7 @@ export default function OverviewLayout({
       sx={{
         display: "flex",
         flexDirection: { xs: "column", lg: "row" },
-        gap: 3,
+        gap: { xs: 2, lg: 3 },
         alignItems: "flex-start",
       }}
     >
@@ -28,7 +28,7 @@ export default function OverviewLayout({
           display: "flex",
           flexDirection: "column",
 
-          gap: 3,
+          gap: { xs: 2, lg: 3 },
         }}
       >
         {brandInformation}
@@ -51,7 +51,7 @@ export default function OverviewLayout({
           display: "flex",
           flexDirection: "column",
 
-          gap: 3,
+          gap: { xs: 2, lg: 3 },
 
           position: { xs: "static", lg: "sticky" },
           top: { lg: 24 },

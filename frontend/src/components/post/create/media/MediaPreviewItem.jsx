@@ -176,6 +176,7 @@ export default function MediaPreviewItem({
               size="small"
               onClick={() => onRetry?.(media.id)}
               sx={{
+                minHeight: 36,
                 minWidth: 0,
                 p: 0,
                 color: "#bfdbfe",
@@ -203,8 +204,8 @@ export default function MediaPreviewItem({
           top: 7,
           right: 7,
 
-          width: 26,
-          height: 26,
+          width: { xs: 40, sm: 26 },
+          height: { xs: 40, sm: 26 },
 
           bgcolor: "rgba(255,255,255,0.95)",
 

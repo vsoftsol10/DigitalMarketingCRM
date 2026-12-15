@@ -574,6 +574,7 @@ export default function CreatePost() {
               xs: 12,
               lg: 8,
             }}
+            sx={{ minWidth: 0 }}
           >
             <Box
               sx={{
@@ -658,6 +659,7 @@ export default function CreatePost() {
               xs: 12,
               lg: 4,
             }}
+            sx={{ minWidth: 0 }}
           >
             <Box
               sx={{

@@ -411,8 +411,8 @@ export default function PreviewMedia({
 
             transform: "translateY(-50%)",
 
-            width: 34,
-            height: 34,
+            width: { xs: 40, sm: 34 },
+            height: { xs: 40, sm: 34 },
 
             bgcolor: "rgba(255, 255, 255, 0.9)",
 
@@ -454,8 +454,8 @@ export default function PreviewMedia({
 
             transform: "translateY(-50%)",
 
-            width: 34,
-            height: 34,
+            width: { xs: 40, sm: 34 },
+            height: { xs: 40, sm: 34 },
 
             bgcolor: "rgba(255, 255, 255, 0.9)",
 

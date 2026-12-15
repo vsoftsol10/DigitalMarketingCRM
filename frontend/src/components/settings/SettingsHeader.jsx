@@ -20,12 +20,12 @@ export default function SettingsHeader() {
           color: "#102347",
 
           fontSize: {
-            xs: "28px",
+            xs: "26px",
             sm: "32px",
           },
 
           lineHeight: {
-            xs: "36px",
+            xs: "32px",
             sm: "40px",
           },
 
@@ -43,6 +43,7 @@ export default function SettingsHeader() {
           mt: 0.5,
 
           color: "#667792",
+          overflowWrap: "anywhere",
         }}
       >
         Manage account and application settings.

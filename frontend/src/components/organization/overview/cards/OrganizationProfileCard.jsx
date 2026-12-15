@@ -407,10 +407,12 @@ function DetailRow({ icon, label, value, valueColor = "#334155" }) {
           textAlign: "right",
 
           maxWidth: "55%",
+          minWidth: 0,
 
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
+          overflow: { xs: "visible", sm: "hidden" },
+          textOverflow: { xs: "clip", sm: "ellipsis" },
+          whiteSpace: { xs: "normal", sm: "nowrap" },
+          overflowWrap: { xs: "anywhere", sm: "normal" },
         }}
       >
         {value}
@@ -458,7 +460,7 @@ export default function OrganizationProfileCard({ organization }) {
     >
       <CardContent
         sx={{
-          p: 3,
+          p: { xs: 2, sm: 2.5, md: 3 },
 
           "&:last-child": {
             pb: 3,
@@ -488,7 +490,7 @@ export default function OrganizationProfileCard({ organization }) {
           spacing={2}
           alignItems="center"
           sx={{
-            mt: 3,
+            mt: { xs: 2, sm: 3 },
           }}
         >
           <Box
@@ -532,9 +534,10 @@ export default function OrganizationProfileCard({ organization }) {
 
                 color: "#0F172A",
 
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
+                overflow: { xs: "visible", sm: "hidden" },
+                textOverflow: { xs: "clip", sm: "ellipsis" },
+                whiteSpace: { xs: "normal", sm: "nowrap" },
+                overflowWrap: { xs: "anywhere", sm: "normal" },
               }}
             >
               {organization.name || "-"}
@@ -557,7 +560,7 @@ export default function OrganizationProfileCard({ organization }) {
 
         <Divider
           sx={{
-            my: 3,
+            my: { xs: 2, sm: 3 },
           }}
         />
 
@@ -612,7 +615,7 @@ export default function OrganizationProfileCard({ organization }) {
 
         <Divider
           sx={{
-            my: 3,
+            my: { xs: 2, sm: 3 },
           }}
         />
 
@@ -620,7 +623,7 @@ export default function OrganizationProfileCard({ organization }) {
             ORGANIZATION DETAILS
         ================================================== */}
 
-        <Stack spacing={2.2}>
+        <Stack spacing={{ xs: 1.5, sm: 2.2 }}>
           <DetailRow
             icon={<TagOutlinedIcon />}
             label="Organization ID"

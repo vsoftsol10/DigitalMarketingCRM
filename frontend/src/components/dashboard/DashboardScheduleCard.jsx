@@ -70,9 +70,11 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
       sx={{
         position: "relative",
         overflow: "hidden",
+        minWidth: 0,
         border: "1px solid #DDE3F1",
         borderRadius: "20px",
-        height: { xs: 440, lg: 450 },
+        height: { xs: "auto", sm: 440, lg: 450 },
+        minHeight: { xs: 360, sm: 440, lg: 450 },
         background: "#FFFFFF",
         boxShadow: "0 4px 12px rgba(41,55,103,.045)",
         "&::before": {
@@ -106,11 +108,13 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
           sx={{
             width: "100%",
             alignItems: "center",
+            gap: { xs: 1, sm: 0 },
+            minWidth: 0,
           }}
         >
           {/* Left */}
-          <Box sx={{ flex: 1 }}>
-            <Typography sx={TYPOGRAPHY.sectionTitle}>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Typography sx={{ ...TYPOGRAPHY.sectionTitle, overflowWrap: "anywhere" }}>
               Today's Schedule
             </Typography>
 
@@ -119,6 +123,7 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
                 mt: 0.5,
                 fontSize: 15,
                 color: "#64748B",
+                overflowWrap: "anywhere",
               }}
             >
               {scheduleItems.length} posts planned for today
@@ -139,10 +144,12 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
               borderRadius: "10px",
               background: "#FFFFFF",
               border: "1px solid #E2E8F0",
-              px: 1.5,
+              px: { xs: 1, sm: 1.5 },
               py: 1,
               cursor: "pointer",
               boxShadow: "none",
+              minHeight: { xs: 44, sm: "auto" },
+              maxWidth: { xs: "42%", sm: "none" },
             }}
           >
             <CalendarTodayOutlinedIcon
@@ -156,6 +163,7 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
               sx={{
                 fontSize: 14,
                 fontWeight: 600,
+                whiteSpace: "nowrap",
               }}
             >
               Calendar
@@ -167,6 +175,8 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
           <Box
           sx={{
             flex: 1,
+            width: "100%",
+            minWidth: 0,
 
             display: "flex",
             flexDirection: "column",
@@ -206,9 +216,11 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
 
           <Typography
             sx={{
-              fontSize: 18,
+              fontSize: { xs: 16, sm: 18 },
               fontWeight: 700,
               color: "#1E293B",
+              lineHeight: 1.3,
+              overflowWrap: "anywhere",
             }}
           >
             Nothing scheduled today
@@ -218,6 +230,9 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
             sx={{
               mt: 1,
               maxWidth: 360,
+              width: "100%",
+              px: 1,
+              overflowWrap: "anywhere",
 
               fontSize: 16,
 
@@ -235,7 +250,9 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
             onClick={onCreatePost}
             sx={{
               mt: 2,
-              height: 36,
+              height: { xs: 44, sm: 36 },
+              maxWidth: "100%",
+              whiteSpace: "normal",
               px: 2,
               borderRadius: "999px",
               color: "#4F46E5",
@@ -248,6 +265,7 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
 
               fontSize: 15,
               fontWeight: 600,
+              minHeight: { xs: 44, sm: 36 },
             }}
           >
             Create Post
@@ -258,7 +276,8 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
             sx={{
               flex: 1,
               mt: 3,
-              overflowY: "auto",
+              minWidth: 0,
+              overflowY: { xs: "visible", sm: "auto" },
               pr: 0.5,
 
               "&::-webkit-scrollbar": {
@@ -307,7 +326,7 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
                   const PlatformIcon = platformConfig.icon;
 
                   return (
-                    <Stack direction="row" spacing={1.5} alignItems="center">
+                    <Stack direction="row" spacing={1.5} alignItems="center" sx={{ minWidth: 0 }}>
                       <Box
                         sx={{
                           width: 38,
@@ -325,18 +344,18 @@ export default function DashboardScheduleCard({ schedule = [], onCreatePost }) {
                       </Box>
 
                       <Box sx={{ flex: 1, minWidth: 0 }}>
-                        <Stack direction="row" justifyContent="space-between" spacing={1}>
-                          <Typography sx={{ fontSize: 14, fontWeight: 700, color: "#1E293B" }}>
+                        <Stack direction="row" justifyContent="space-between" spacing={1} sx={{ minWidth: 0, flexWrap: { xs: "wrap", sm: "nowrap" } }}>
+                          <Typography sx={{ fontSize: 14, fontWeight: 700, color: "#1E293B", overflowWrap: "anywhere" }}>
                             {formatScheduledTime(item.scheduled_at, item.timezone)}
                           </Typography>
-                          <Typography sx={{ fontSize: 12, fontWeight: 600, color: "#64748B", textTransform: "capitalize" }}>
+                          <Typography sx={{ fontSize: 12, fontWeight: 600, color: "#64748B", textTransform: "capitalize", overflowWrap: "anywhere" }}>
                             {item.platform?.toLowerCase() || ""}
                           </Typography>
                         </Stack>
-                        <Typography noWrap title={item.title || "Untitled Post"} sx={{ mt: 0.35, fontSize: 15, fontWeight: 600, color: "#1E293B" }}>
+                        <Typography title={item.title || "Untitled Post"} sx={{ mt: 0.35, fontSize: 15, fontWeight: 600, color: "#1E293B", overflow: { xs: "visible", sm: "hidden" }, textOverflow: { xs: "clip", sm: "ellipsis" }, whiteSpace: { xs: "normal", sm: "nowrap" }, overflowWrap: { xs: "anywhere", sm: "normal" } }}>
                           {item.title || "Untitled Post"}
                         </Typography>
-                        <Typography noWrap title={`${item.organization_name || ""}${item.social_account ? ` • ${item.social_account}` : ""}`} sx={{ mt: 0.2, fontSize: 13, color: "#64748B" }}>
+                        <Typography title={`${item.organization_name || ""}${item.social_account ? ` • ${item.social_account}` : ""}`} sx={{ mt: 0.2, fontSize: 13, color: "#64748B", overflow: { xs: "visible", sm: "hidden" }, textOverflow: { xs: "clip", sm: "ellipsis" }, whiteSpace: { xs: "normal", sm: "nowrap" }, overflowWrap: { xs: "anywhere", sm: "normal" } }}>
                           {item.organization_name}
                           {item.social_account ? ` • ${item.social_account}` : ""}
                         </Typography>

@@ -1038,12 +1038,19 @@ export default function OrganizationList() {
             showFirstButton
             showLastButton
             sx={{
+              maxWidth: "100%",
               "& .MuiPaginationItem-root": {
                 color: "#536A8A",
                 borderRadius: "11px",
                 border: "1px solid #DDE3F1",
                 background: "#FFFFFF",
                 boxShadow: "none",
+                minWidth: { xs: 32, sm: 32 },
+              },
+              "& .MuiPagination-ul": {
+                flexWrap: { xs: "wrap", sm: "nowrap" },
+                justifyContent: "center",
+                rowGap: { xs: 0.5, sm: 0 },
               },
               "& .MuiPaginationItem-root.Mui-selected": {
                 color: "#6941D9",

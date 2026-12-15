@@ -42,6 +42,11 @@ export default function CalendarFilters({
             sm: 420,
             md: 460,
           },
+          maxWidth: "100vw",
+          height: "100dvh",
+          maxHeight: "100dvh",
+          boxSizing: "border-box",
+          overflow: "hidden",
 
           display: "flex",
           flexDirection: "column",
@@ -101,8 +106,8 @@ export default function CalendarFilters({
               sm: 20,
             },
 
-            width: 36,
-            height: 36,
+            width: { xs: 40, sm: 36 },
+            height: { xs: 40, sm: 36 },
 
             borderRadius: "11px",
 
@@ -282,6 +287,7 @@ export default function CalendarFilters({
           },
 
           py: 2,
+          pb: "calc(16px + env(safe-area-inset-bottom))",
 
           flexShrink: 0,
 

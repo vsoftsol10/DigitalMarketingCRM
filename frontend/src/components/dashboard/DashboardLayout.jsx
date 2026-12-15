@@ -9,9 +9,10 @@ export default function DashboardLayout({
   return (
     <Grid
       container
-      spacing={3}
+      spacing={{ xs: 2, sm: 3 }}
       sx={{
-        mt: 3,
+        mt: { xs: 2, sm: 3 },
+        minWidth: 0,
       }}
     >
       {/* Schedule */}
@@ -19,8 +20,9 @@ export default function DashboardLayout({
       <Grid
         size={{
           xs: 12,
-          lg: 8,
+          md: 8,
         }}
+        sx={{ minWidth: 0 }}
       >
         {schedule}
       </Grid>
@@ -30,8 +32,9 @@ export default function DashboardLayout({
       <Grid
         size={{
           xs: 12,
-          lg: 4,
+          md: 4,
         }}
+        sx={{ minWidth: 0 }}
       >
         {notifications}
       </Grid>
@@ -41,8 +44,9 @@ export default function DashboardLayout({
       <Grid
         size={{
           xs: 12,
-          lg: 8,
+          md: 8,
         }}
+        sx={{ minWidth: 0 }}
       >
         {recentActivity}
       </Grid>
@@ -52,8 +56,9 @@ export default function DashboardLayout({
       <Grid
         size={{
           xs: 12,
-          lg: 4,
+          md: 4,
         }}
+        sx={{ minWidth: 0 }}
       >
         {quickActions}
       </Grid>

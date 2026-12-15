@@ -1246,19 +1246,19 @@ export default function AcceptInvitation() {
     return (
       <Portal>
         <Box component="main" sx={{ ...fullViewportCenterSx, zIndex: 1300, px: 2, py: 2 }}>
-          <Stack alignItems="center" spacing={1} sx={{ width: "100%", maxWidth: 560, mx: "auto" }}>
+          <Stack alignItems="center" spacing={1} sx={{ width: "100%", maxWidth: 560, minWidth: 0, mx: "auto" }}>
             <CheckCircleOutlineRoundedIcon sx={{ fontSize: 28, color: "success.main" }} aria-hidden="true" />
             <Typography component="h1" variant="h5" fontWeight={700} textAlign="center" sx={{ lineHeight: 1.25 }}>
               {activePlatform === "facebook" ? "Facebook connected successfully" : "Instagram connected successfully"}
             </Typography>
-            <Typography variant="body1" color="text.secondary" textAlign="center" sx={{ lineHeight: 1.55 }}>
+            <Typography variant="body1" color="text.secondary" textAlign="center" sx={{ lineHeight: 1.55, overflowWrap: "anywhere" }}>
               {activePlatform === "facebook"
                 ? `Your Facebook Pages are connected to ${invitation?.organization_name || "the organization"}.`
                 : `Your Instagram account is connected to ${invitation?.organization_name || "the organization"}.`}
             </Typography>
-            {errorMessage && <Alert severity="error" sx={{ width: "100%" }}>{errorMessage}</Alert>}
+            {errorMessage && <Alert severity="error" sx={{ width: "100%", overflowWrap: "anywhere" }}>{errorMessage}</Alert>}
             {isComplete && completionRetryNeeded && (
-              <Button variant="contained" onClick={handleFinish} disabled={busy}>
+              <Button variant="contained" onClick={handleFinish} disabled={busy} sx={{ "@media (max-width:599.95px)": { minHeight: 44 } }}>
                 {busy ? <LoadingSpinner size={20} color="inherit" decorative /> : "Retry invitation completion"}
               </Button>
             )}
@@ -1286,10 +1286,10 @@ export default function AcceptInvitation() {
             justifyContent="center"
             spacing={1.5}
             textAlign="center"
-            sx={{ width: "100%", maxWidth: 400, mx: "auto" }}
+            sx={{ width: "100%", maxWidth: 400, minWidth: 0, mx: "auto" }}
           >
             <LoadingSpinner size={28} thickness={4} decorative />
-            <Typography variant="body2" fontWeight={600} color="text.primary" textAlign="center">
+            <Typography variant="body2" fontWeight={600} color="text.primary" textAlign="center" sx={{ overflowWrap: "anywhere" }}>
               {loadingLabel}
             </Typography>
           </Stack>
@@ -1302,7 +1302,7 @@ export default function AcceptInvitation() {
     return (
       <Portal>
         <Box component="main" sx={{ ...fullViewportCenterSx, px: 2, py: 2 }}>
-          <Stack alignItems="center" spacing={1} sx={{ width: "100%", maxWidth: 560, mx: "auto" }}>
+          <Stack alignItems="center" spacing={1} sx={{ width: "100%", maxWidth: 560, minWidth: 0, mx: "auto" }}>
             <CheckCircleOutlineRoundedIcon sx={{ fontSize: 28, color: "success.main" }} aria-hidden="true" />
             <Typography component="h1" variant="h5" fontWeight={700} textAlign="center" sx={{ lineHeight: 1.25 }}>
               {platformSpecificFlow && activePlatform === "facebook"
@@ -1311,7 +1311,7 @@ export default function AcceptInvitation() {
                   ? "Instagram connected successfully"
                   : "Social accounts connected successfully"}
             </Typography>
-            <Typography variant="body1" color="text.secondary" textAlign="center" sx={{ lineHeight: 1.55 }}>
+            <Typography variant="body1" color="text.secondary" textAlign="center" sx={{ lineHeight: 1.55, overflowWrap: "anywhere" }}>
               {platformSpecificFlow && activePlatform === "facebook"
                 ? `Your Facebook Pages are connected to ${invitation?.organization_name || "the organization"}.`
                 : platformSpecificFlow && activePlatform === "instagram"
@@ -1346,6 +1346,7 @@ export default function AcceptInvitation() {
           elevation={0}
           sx={{
             width: "100%",
+            minWidth: 0,
             maxWidth: 760,
             border: "1px solid #d9e0e8",
             borderRadius: 0,
@@ -1354,7 +1355,13 @@ export default function AcceptInvitation() {
           boxShadow: "0 10px 30px rgba(25, 42, 70, 0.08)",
           }}
         >
-          <CardContent sx={{ p: { xs: 2, sm: 3.25 }, "&:last-child": { pb: { xs: 2, sm: 3.25 } } }}>
+          <CardContent sx={{
+            minWidth: 0,
+            p: { xs: 2, sm: 3.25 },
+            "&:last-child": { pb: { xs: 2, sm: 3.25 } },
+            "@media (max-width:599.95px)": { "& .MuiButton-root": { minHeight: 44 } },
+            "& .MuiAlert-message": { minWidth: 0, overflowWrap: "anywhere" },
+          }}>
             <Stack spacing={{ xs: 1.75, sm: 2.25 }}>
               <Typography component="h1" variant="h6" fontWeight={700} textAlign="left" sx={{ color: "#172b4d", letterSpacing: "-0.01em" }}>
                 Select the Facebook Pages you want to connect to your organization.
@@ -1511,6 +1518,7 @@ export default function AcceptInvitation() {
       <Box
         sx={{
           width: "100%",
+          minWidth: 0,
           minHeight: "100dvh",
           bgcolor: "#f5f7fb",
           py: isFacebookPageSelection ? { xs: 2, sm: 4 } : { xs: 3, md: 7 },
@@ -1525,6 +1533,7 @@ export default function AcceptInvitation() {
         sx={{
           maxWidth: isFacebookPageSelection ? 820 : 600,
           width: "100%",
+          minWidth: 0,
           mx: "auto",
           px: { xs: 1.5, sm: 2 },
         }}
@@ -1532,23 +1541,30 @@ export default function AcceptInvitation() {
         <Card
           elevation={0}
           sx={{
+            width: "100%",
+            minWidth: 0,
             border: "1px solid #e4e9f1",
             borderRadius: 3,
             boxShadow: isFacebookPageSelection ? "0 8px 24px rgba(16, 24, 40, 0.06)" : "none",
           }}
         >
-          <CardContent sx={{ p: isFacebookPageSelection ? { xs: 2, sm: 2.75 } : { xs: 3, md: 5 } }}>
+          <CardContent sx={{
+            minWidth: 0,
+            p: isFacebookPageSelection ? { xs: 2, sm: 2.75 } : { xs: 3, md: 5 },
+            "& .MuiAlert-message": { minWidth: 0, overflowWrap: "anywhere" },
+            "@media (max-width:599.95px)": { "& .MuiButton-root": { minHeight: 44 } },
+          }}>
             <Stack spacing={isFacebookPageSelection ? 2 : 3}>
               <Box>
                 <Typography variant="overline" color="primary.main" fontWeight={700}>
                   SOCIAL ACCOUNT INVITATION
                 </Typography>
-                <Typography variant="h4" fontWeight={700} sx={{ mt: 0.5, fontSize: { xs: 26, md: 32 } }}>
+                <Typography variant="h4" fontWeight={700} sx={{ mt: 0.5, fontSize: { xs: 26, md: 32 }, overflowWrap: "anywhere" }}>
                   {platformSpecificFlow && activePlatform
                     ? `Connect your ${activePlatform === "facebook" ? "Facebook Pages" : "Instagram account"}`
                     : "Connect your social accounts"}
                 </Typography>
-                <Typography color="text.secondary" sx={{ mt: 1 }}>
+                <Typography color="text.secondary" sx={{ mt: 1, overflowWrap: "anywhere" }}>
                   {platformSpecificFlow && activePlatform
                     ? `Connect ${activePlatform === "facebook" ? "one or more Facebook Pages" : "your Instagram Business account"} to ${invitation?.organization_name || "the organization"}.`
                     : invitation?.organization_name
@@ -1557,8 +1573,8 @@ export default function AcceptInvitation() {
                 </Typography>
               </Box>
 
-              {errorMessage && <Alert severity="error">{errorMessage}</Alert>}
-              {statusMessage && <Alert severity="info">{statusMessage}</Alert>}
+              {errorMessage && <Alert severity="error" sx={{ overflowWrap: "anywhere" }}>{errorMessage}</Alert>}
+              {statusMessage && <Alert severity="info" sx={{ overflowWrap: "anywhere" }}>{statusMessage}</Alert>}
               {stage === "working" && acceptanceToken && !sessionPersistenceReady && (
                 <Button
                   variant="outlined"
@@ -1702,7 +1718,7 @@ export default function AcceptInvitation() {
                                       <FacebookRoundedIcon />
                                     </Avatar>
                                     <Box sx={{ flex: 1, minWidth: 0 }}>
-                                      <Typography variant="body2" fontWeight={700} noWrap>{page.name}</Typography>
+                                      <Typography variant="body2" fontWeight={700} sx={{ overflowWrap: "anywhere" }}>{page.name}</Typography>
                                       <Typography variant="caption" color="text.secondary" display="block">Facebook Page</Typography>
                                       <Typography variant="caption" color="text.secondary" sx={{ display: "block", overflowWrap: "anywhere" }}>
                                         Page ID: {page.id}
@@ -1792,7 +1808,7 @@ export default function AcceptInvitation() {
                             <Avatar sx={{ bgcolor: "#f9eafa", color: "#b5369a", width: 40, height: 40 }}>
                               <InstagramIcon />
                             </Avatar>
-                            <Box>
+                          <Box sx={{ minWidth: 0 }}>
                               <Typography fontWeight={700}>Instagram</Typography>
                               <Typography variant="body2" color="text.secondary">
                                 {instagramAccount
@@ -1815,9 +1831,9 @@ export default function AcceptInvitation() {
                                   <Avatar src={instagramPreview.profile_image || undefined} alt="">
                                     <InstagramIcon />
                                   </Avatar>
-                                  <Box>
-                                    <Typography fontWeight={700}>{instagramPreview.account_name || instagramPreview.username}</Typography>
-                                    <Typography variant="body2" color="text.secondary">@{instagramPreview.username}</Typography>
+                                  <Box sx={{ minWidth: 0 }}>
+                                    <Typography fontWeight={700} sx={{ overflowWrap: "anywhere" }}>{instagramPreview.account_name || instagramPreview.username}</Typography>
+                                    <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>@{instagramPreview.username}</Typography>
                                     {instagramPreview.instagram_user_id && (
                                       <Typography variant="caption" color="text.secondary">
                                         Instagram ID: {instagramPreview.instagram_user_id}
@@ -1844,7 +1860,7 @@ export default function AcceptInvitation() {
                         )}
                         {instagramConnectionFailed && !instagramPreview && (
                           <Box sx={{ mt: 2, p: 2, border: "1px solid #fecdca", borderRadius: 2.5, bgcolor: "#fffbfa" }}>
-                            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5, overflowWrap: "anywhere" }}>
                               The profile could not be connected yet. Retry the secure connection or discard this authorization.
                             </Typography>
                             <Stack direction={{ xs: "column-reverse", sm: "row" }} spacing={1} justifyContent="flex-end">

@@ -81,6 +81,7 @@ function AdPlatformCard({ platform }) {
             direction="row"
             alignItems="center"
             spacing={1.5}
+            sx={{ minWidth: 0 }}
           >
             <Box
               sx={{
@@ -104,6 +105,7 @@ function AdPlatformCard({ platform }) {
                 sx={{
                   ...TYPOGRAPHY.cardTitle,
                   fontSize: "17px",
+                  overflowWrap: "anywhere",
                 }}
               >
                 {platform.name}
@@ -126,6 +128,8 @@ function AdPlatformCard({ platform }) {
               ...TYPOGRAPHY.bodySmall,
               lineHeight: "21px",
               maxWidth: 420,
+              minWidth: 0,
+              overflowWrap: "anywhere",
             }}
           >
             {platform.description}
@@ -139,13 +143,18 @@ function AdPlatformCard({ platform }) {
             onClick={handleOpenPlatform}
             sx={{
               ...TYPOGRAPHY.button,
-              height: 42,
+              height: { xs: "auto", sm: 42 },
+              minHeight: { xs: 44, sm: 42 },
+              minWidth: 0,
               borderRadius: "10px",
               borderColor: "#CBD5E1",
               color: "#334155",
               justifyContent: "space-between",
               px: 1.75,
               textTransform: "none",
+              whiteSpace: { xs: "normal", sm: "nowrap" },
+              overflowWrap: { xs: "anywhere", sm: "normal" },
+              textAlign: "left",
               "&:hover": {
                 borderColor: "#94A3B8",
                 backgroundColor: "#F8FAFC",
@@ -282,7 +291,7 @@ export default function Ads() {
               }}
             />
 
-            <Box>
+            <Box sx={{ minWidth: 0 }}>
               <Typography sx={TYPOGRAPHY.small}>
                 Campaigns are managed on the
                 advertising platforms

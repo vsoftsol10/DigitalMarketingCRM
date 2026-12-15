@@ -486,11 +486,13 @@ function PriceItem({ label, value, color }) {
       <Typography
         sx={{
           mt: 0.25,
-          fontSize: "18px",
+          fontSize: { xs: "16px", sm: "18px" },
           fontWeight: 700,
           lineHeight: "24px",
           color,
-          whiteSpace: "nowrap",
+          minWidth: 0,
+          whiteSpace: { xs: "normal", sm: "nowrap" },
+          overflowWrap: { xs: "anywhere", sm: "normal" },
         }}
       >
         ₹{formatPrice(value)}
@@ -598,9 +600,10 @@ export default function PlanCard({ plan, onSelect }) {
                 lineHeight: "24px",
                 color: "#111827",
 
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
+                whiteSpace: { xs: "normal", sm: "nowrap" },
+                overflow: { xs: "visible", sm: "hidden" },
+                textOverflow: { xs: "clip", sm: "ellipsis" },
+                overflowWrap: { xs: "anywhere", sm: "normal" },
               }}
             >
               {plan.name}

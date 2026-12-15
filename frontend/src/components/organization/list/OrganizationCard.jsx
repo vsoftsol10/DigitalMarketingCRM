@@ -112,8 +112,9 @@ export default function OrganizationCard({ organization, onClick }) {
       onClick={onClick}
       sx={{
         ...organizationCardSx,
+        minWidth: 0,
         height: "100%",
-        p: 3,
+        p: { xs: 2, sm: 3 },
         cursor: "pointer",
         transition: "transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease",
 
@@ -221,6 +222,7 @@ export default function OrganizationCard({ organization, onClick }) {
           overflow: "hidden",
           WebkitBoxOrient: "vertical",
           WebkitLineClamp: 2,
+          overflowWrap: "anywhere",
 
           minHeight: 44,
           mb: 2.5,
@@ -255,9 +257,12 @@ export default function OrganizationCard({ organization, onClick }) {
         <Typography
           sx={{
             ...TYPOGRAPHY.caption,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
+            minWidth: 0,
+            flex: { xs: 1, sm: "initial" },
+            overflow: { xs: "visible", sm: "hidden" },
+            textOverflow: { xs: "clip", sm: "ellipsis" },
+            whiteSpace: { xs: "normal", sm: "nowrap" },
+            overflowWrap: { xs: "anywhere", sm: "normal" },
           }}
         >
           {location || "Location not added"}
@@ -292,9 +297,12 @@ export default function OrganizationCard({ organization, onClick }) {
             component="span"
             sx={{
               ...TYPOGRAPHY.caption,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
+              minWidth: 0,
+              flex: { xs: 1, sm: "initial" },
+              overflow: { xs: "visible", sm: "hidden" },
+              textOverflow: { xs: "clip", sm: "ellipsis" },
+              whiteSpace: { xs: "normal", sm: "nowrap" },
+              overflowWrap: { xs: "anywhere", sm: "normal" },
               color: "#2563EB",
             }}
           >

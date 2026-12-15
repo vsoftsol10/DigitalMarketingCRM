@@ -39,6 +39,7 @@ export default function ErrorState({
       aria-describedby={`${id}-description`}
       sx={{
         width: "100%",
+        minWidth: 0,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -52,7 +53,9 @@ export default function ErrorState({
         elevation={0}
         sx={{
           width: "100%",
+          minWidth: 0,
           maxWidth: 520,
+          boxSizing: "border-box",
           p: { xs: 2.5, sm: 3.5 },
           border: "1px solid #E2E8F0",
           borderRadius: { xs: 3, sm: 4 },
@@ -61,7 +64,7 @@ export default function ErrorState({
           boxShadow: "0 12px 28px rgba(42, 61, 110, 0.08)",
         }}
       >
-        <Stack spacing={1.5} alignItems="center">
+        <Stack spacing={1.5} alignItems="center" sx={{ width: "100%", minWidth: 0 }}>
           <Box
             aria-hidden="true"
             sx={{
@@ -79,7 +82,13 @@ export default function ErrorState({
           <Typography
             id={`${id}-title`}
             component="h2"
-            sx={{ color: "#1E293B", fontWeight: 700, fontSize: { xs: 18, sm: 20 } }}
+            sx={{
+              width: "100%",
+              color: "#1E293B",
+              fontWeight: 700,
+              fontSize: { xs: 18, sm: 20 },
+              overflowWrap: "anywhere",
+            }}
           >
             {title}
           </Typography>
@@ -102,12 +111,20 @@ export default function ErrorState({
               onClick={onRetry}
               sx={{
                 mt: 0.5,
+                maxWidth: "100%",
                 minHeight: 42,
                 px: 2.5,
                 borderRadius: 2,
                 bgcolor: "#2563EB",
                 fontWeight: 600,
                 textTransform: "none",
+                "@media (max-width: 599.95px)": {
+                  height: "auto",
+                  minWidth: 0,
+                  whiteSpace: "normal",
+                  overflowWrap: "anywhere",
+                  lineHeight: 1.35,
+                },
                 "&:hover": { bgcolor: "#1D4ED8" },
               }}
             >

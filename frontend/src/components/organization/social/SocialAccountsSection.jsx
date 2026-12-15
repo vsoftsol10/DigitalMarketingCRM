@@ -253,9 +253,9 @@ export default function SocialAccountsSection({
       <Typography
         sx={{
           mt: 0.5,
-          mb: isCreateMode ? 3 : 2.5,
-          fontSize: 15,
-          lineHeight: 1.6,
+          mb: isCreateMode ? { xs: 2, sm: 3 } : { xs: 1.75, sm: 2.5 },
+          fontSize: { xs: 13, sm: 15 },
+          lineHeight: { xs: 1.5, sm: 1.6 },
           color: "#64748B",
         }}
       >

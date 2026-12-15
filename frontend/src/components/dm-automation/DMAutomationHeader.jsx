@@ -29,7 +29,9 @@ export default function DMAutomationHeader({ onCreateAutomation }) {
           sx={{
             ...TYPOGRAPHY.pageDescription,
             mt: 0.25,
-            whiteSpace: "nowrap",
+          minWidth: 0,
+          whiteSpace: { xs: "normal", sm: "nowrap" },
+          overflowWrap: { xs: "anywhere", sm: "normal" },
           }}
         >
           Automatically respond to interactions on your Instagram content.
@@ -63,6 +65,7 @@ export default function DMAutomationHeader({ onCreateAutomation }) {
           },
 
           minWidth: {
+            xs: 0,
             sm: 195,
           },
 

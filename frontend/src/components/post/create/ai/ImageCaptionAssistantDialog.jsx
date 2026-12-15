@@ -92,7 +92,9 @@ const dialogPaperSx = {
   flexDirection: "column",
   height: { xs: "calc(100dvh - 16px)", sm: "88vh" },
   maxHeight: { xs: "calc(100dvh - 16px)", sm: "90vh" },
-  width: { xs: "100%", sm: "min(1100px, 100%)" },
+  width: { xs: "calc(100vw - 16px)", sm: "min(1100px, calc(100vw - 64px))" },
+  maxWidth: { xs: "calc(100vw - 16px)", sm: "min(1100px, calc(100vw - 64px))" },
+  boxSizing: "border-box",
 };
 
 function formatBytes(bytes) {
@@ -468,7 +470,7 @@ export default function ImageCaptionAssistantDialog({ onUseCaption }) {
         startIcon={<AutoAwesomeRounded />}
         onClick={openDialog}
         sx={{
-          minHeight: 38,
+          minHeight: 40,
           px: 1.5,
           borderColor: "#D9D2FA",
           borderRadius: "11px",
@@ -545,8 +547,8 @@ export default function ImageCaptionAssistantDialog({ onUseCaption }) {
                             disabled={state.loading || state.images.length >= AI_IMAGE_MAX_COUNT}
                             onClick={() => openImagePicker()}
                             sx={{
-                              width: 36,
-                              height: 36,
+                              width: { xs: 40, sm: 36 },
+                              height: { xs: 40, sm: 36 },
                               border: "1px solid #D8DEEA",
                               borderRadius: "10px",
                               color: "#53627D",
@@ -564,7 +566,7 @@ export default function ImageCaptionAssistantDialog({ onUseCaption }) {
                           aria-label="More image actions"
                           disabled={state.loading}
                           onClick={(event) => setUploadMenuAnchor(event.currentTarget)}
-                          sx={{ width: 34, height: 34, color: "#71809F" }}
+                          sx={{ width: { xs: 40, sm: 34 }, height: { xs: 40, sm: 34 }, color: "#71809F" }}
                         >
                           <MoreVertRounded fontSize="small" />
                         </IconButton>
@@ -633,8 +635,8 @@ export default function ImageCaptionAssistantDialog({ onUseCaption }) {
                                   position: "absolute",
                                   top: 4,
                                   right: 4,
-                                  width: 26,
-                                  height: 26,
+                                  width: { xs: 40, sm: 26 },
+                                  height: { xs: 40, sm: 26 },
                                   color: "#334155",
                                   backgroundColor: "rgba(255, 255, 255, 0.94)",
                                   border: "1px solid rgba(226, 232, 240, 0.9)",
@@ -671,8 +673,8 @@ export default function ImageCaptionAssistantDialog({ onUseCaption }) {
                               onDragEnd={handleImageDragEnd}
                               onKeyDown={(event) => handleReorderKeyDown(index, event)}
                               sx={{
-                                width: 28,
-                                height: 26,
+                                width: { xs: 40, sm: 28 },
+                                height: { xs: 40, sm: 26 },
                                 color: "#8290A8",
                                 cursor: state.loading ? "default" : "grab",
                                 "&:active": { cursor: "grabbing" },
@@ -773,7 +775,7 @@ export default function ImageCaptionAssistantDialog({ onUseCaption }) {
                       startIcon={<DeleteSweepRounded />}
                       sx={{
                         minWidth: { xs: 34, sm: 0 },
-                        minHeight: 34,
+                        minHeight: { xs: 40, sm: 34 },
                         flexShrink: 0,
                         whiteSpace: "nowrap",
                         px: { xs: 0, sm: 1.1 },

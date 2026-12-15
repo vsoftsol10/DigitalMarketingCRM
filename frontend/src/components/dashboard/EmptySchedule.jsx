@@ -9,13 +9,17 @@ export default function EmptySchedule({
   return (
     <Box
       sx={{
-        minHeight: 360,
+        width: "100%",
+        minWidth: 0,
+        boxSizing: "border-box",
+        minHeight: { xs: 240, sm: 360 },
 
         display: "flex",
         flexDirection: "column",
 
         justifyContent: "center",
         alignItems: "center",
+        px: { xs: 2, sm: 0 },
       }}
     >
       <Box
@@ -46,6 +50,12 @@ export default function EmptySchedule({
           fontSize: 30,
           fontWeight: 700,
           color: "#1E293B",
+          "@media (max-width: 599.95px)": {
+            fontSize: 21,
+            lineHeight: 1.3,
+            overflowWrap: "anywhere",
+            textAlign: "center",
+          },
         }}
       >
         Nothing scheduled today
@@ -61,6 +71,7 @@ export default function EmptySchedule({
           fontSize: 16,
           color: "#64748B",
           lineHeight: 1.7,
+          "@media (max-width: 599.95px)": { overflowWrap: "anywhere" },
         }}
       >
         Your calendar is clear. Create a post to fill today's schedule.
@@ -72,8 +83,8 @@ export default function EmptySchedule({
         onClick={onCreatePost}
         sx={{
           mt: 4,
-
           height: 46,
+          maxWidth: "100%",
 
           px: 3,
 
@@ -82,6 +93,13 @@ export default function EmptySchedule({
           textTransform: "none",
 
           fontWeight: 600,
+          "@media (max-width: 599.95px)": {
+            mt: 2.5,
+            height: "auto",
+            minHeight: 44,
+            px: 2,
+            whiteSpace: "normal",
+          },
 
           boxShadow: "none",
 

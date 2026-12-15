@@ -61,7 +61,7 @@ export default function ContactInformationCard({ organization }) {
         borderRadius: "22px",
       }}
     >
-      <CardContent sx={{ p: 4 }}>
+      <CardContent sx={{ p: { xs: 2, sm: 3, md: 4 } }}>
         {/* Header */}
 
         <Typography sx={TYPOGRAPHY.sectionTitle}>
@@ -72,7 +72,7 @@ export default function ContactInformationCard({ organization }) {
           sx={{
             ...TYPOGRAPHY.sectionDescription,
             mt: 0.5,
-            mb: 4,
+            mb: { xs: 2, md: 4 },
           }}
         >
           Primary contact details
@@ -80,7 +80,7 @@ export default function ContactInformationCard({ organization }) {
 
         {/* Content */}
 
-        <Grid container spacing={4}>
+        <Grid container spacing={{ xs: 2, sm: 3, md: 4 }}>
           {contactInformation.map((item) => {
             const Icon = item.icon;
 
@@ -91,16 +91,18 @@ export default function ContactInformationCard({ organization }) {
                   xs: 12,
                   md: 6,
                 }}
+                sx={{ minWidth: 0 }}
               >
-                <Stack direction="row" spacing={2} alignItems="center">
+                <Stack direction="row" spacing={2} alignItems={{ xs: "flex-start", sm: "center" }} sx={{ minWidth: 0 }}>
                   <Icon
                     sx={{
                       fontSize: 20,
                       color: "#94A3B8",
+                      flexShrink: 0,
                     }}
                   />
 
-                  <Box>
+                  <Box sx={{ minWidth: 0, flex: 1 }}>
                     <Typography
                       sx={{
                         fontSize: 13,
@@ -115,6 +117,7 @@ export default function ContactInformationCard({ organization }) {
                         ...TYPOGRAPHY.body,
                         mt: 0.4,
                         fontWeight: 500,
+                        overflowWrap: "anywhere",
                       }}
                     >
                       {item.value || "-"}

@@ -5,20 +5,18 @@ export default function FormSection({
   title,
   description,
   children,
-  spacing = 4,
+  spacing = { xs: 2.5, sm: 4 },
 }) {
   return (
-    <Box>
-      <Stack spacing={spacing}>
+    <Box sx={{ minWidth: 0 }}>
+      <Stack spacing={spacing} sx={{ minWidth: 0 }}>
         <Stack spacing={0.5}>
           <Typography sx={TYPOGRAPHY.sectionTitle}>
             {title}
           </Typography>
 
           {description && (
-            <Typography
-              sx={TYPOGRAPHY.sectionDescription}
-            >
+            <Typography sx={{ ...TYPOGRAPHY.sectionDescription, overflowWrap: "anywhere" }}>
               {description}
             </Typography>
           )}

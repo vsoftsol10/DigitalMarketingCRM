@@ -21,10 +21,11 @@ export default function QuickActions() {
       sx={{
         position: "relative",
         overflow: "hidden",
+        minWidth: 0,
         border: "1px solid #DDE3F1",
         borderRadius: "20px",
         height: "auto",
-        minHeight: { xs: 390, lg: 390 },
+        minHeight: { xs: "auto", md: 350, lg: 390 },
         display: "flex",
         flexDirection: "column",
         background: "#FFFFFF",
@@ -43,16 +44,17 @@ export default function QuickActions() {
         sx={{
           position: "relative",
           zIndex: 1,
-          p: 3,
+          p: { xs: 2, sm: 3 },
           display: "flex",
           flexDirection: "column",
           flex: 1,
-          "&:last-child": { pb: 3 },
+          minWidth: 0,
+          "&:last-child": { pb: { xs: 2, sm: 3 } },
         }}
       >
         <Typography sx={TYPOGRAPHY.sectionTitle}>Quick Actions</Typography>
-        <Typography sx={{ ...TYPOGRAPHY.sectionDescription, mt: 0.5, mb: 3 }}>Jump to a common task</Typography>
-        <Stack spacing={1.25}>
+        <Typography sx={{ ...TYPOGRAPHY.sectionDescription, mt: 0.5, mb: { xs: 2, sm: 3 } }}>Jump to a common task</Typography>
+        <Stack spacing={{ xs: 0.75, sm: 1.25 }}>
           {ACTIONS.map((action) => (
             <Box
               key={action.id}
@@ -61,11 +63,13 @@ export default function QuickActions() {
               onClick={() => navigate(action.path)}
               sx={{
                 width: "100%",
+              minWidth: 0,
                 display: "flex",
                 alignItems: "center",
                 gap: 1.5,
-                minHeight: 60,
-                p: 1.25,
+                minHeight: { xs: 52, sm: 60 },
+                boxSizing: "border-box",
+                p: { xs: 1, sm: 1.25 },
                 border: "1px solid #E2E8F0",
                 borderRadius: "14px",
                 background: "#FFFFFF",
@@ -82,7 +86,7 @@ export default function QuickActions() {
               }}
             >
               <QuickActionIcon icon={action.icon} />
-              <Typography sx={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: 600, color: "#1E293B", lineHeight: 1.4 }}>{action.title}</Typography>
+              <Typography sx={{ flex: 1, minWidth: 0, fontSize: { xs: 14, sm: 15 }, fontWeight: 600, color: "#1E293B", lineHeight: 1.4, overflowWrap: "anywhere" }}>{action.title}</Typography>
               <ArrowForwardRoundedIcon sx={{ color: "#94A3B8", fontSize: 20, flexShrink: 0 }} />
             </Box>
           ))}

@@ -12,9 +12,11 @@ import {
   ListItemIcon,
   ListItemText,
   Paper,
+  IconButton,
 } from "@mui/material";
 
 import SearchIcon from "@mui/icons-material/Search";
+import MenuRoundedIcon from "@mui/icons-material/MenuRounded";
 import { useNavigate } from "react-router-dom";
 import { navigation } from "../../constants/navigation";
 import { useAuthContext } from "../../context/AuthContext";
@@ -38,7 +40,7 @@ const SEARCH_ICON_COLORS = {
   "/settings": "#7586A5",
 };
 
-export default function Header() {
+export default function Header({ onMenuClick, navigationOpen = false }) {
   const navigate = useNavigate();
   const { user } = useAuthContext();
   const searchInputRef = useRef(null);
@@ -74,6 +76,10 @@ export default function Header() {
           px: { xs: "16px !important", md: "32px !important" },
           display: "flex",
           justifyContent: "space-between",
+          "@media (max-width: 1279.95px)": {
+            gap: 1,
+            justifyContent: "flex-start",
+          },
         }}
       >
         {/* Left */}
@@ -82,24 +88,31 @@ export default function Header() {
             display: "flex",
             alignItems: "center",
             gap: 1,
+            flexShrink: 0,
+            "@media (min-width: 1280px)": {
+              display: "none",
+            },
           }}
         >
-          {/* <HomeOutlinedIcon
+          <IconButton
+            aria-label={navigationOpen ? "Close navigation menu" : "Open navigation menu"}
+            aria-haspopup="dialog"
+            aria-expanded={navigationOpen}
+            aria-controls="primary-navigation"
+            onClick={onMenuClick}
             sx={{
-              fontSize: 20,
-              color: "#64748B",
-            }}
-          />
-
-          <Typography
-            sx={{
-              fontSize: 16,
-              fontWeight: 600,
-              color: "#1E293B",
+              width: 44,
+              height: 44,
+              color: "#52627F",
+              border: "1px solid #E1E5F0",
+              background: "#FFFFFF",
+              boxShadow: "0 3px 8px rgba(31,41,80,.06)",
+              "&:hover": { background: "#F8FAFC" },
+              "&:focus-visible": { outline: "2px solid rgba(89,116,220,.5)", outlineOffset: 2 },
             }}
           >
-            Dashboard
-          </Typography> */}
+            <MenuRoundedIcon />
+          </IconButton>
         </Box>
 
         {/* Right */}
@@ -111,10 +124,33 @@ export default function Header() {
             gap: 2.5,
             width: "100%",
             justifyContent: "flex-end",
+            "@media (max-width: 1279.95px)": {
+              flex: 1,
+              minWidth: 0,
+              gap: { xs: 0.75, sm: 1.25 },
+            },
           }}
         >
           <ClickAwayListener onClickAway={() => setSearchOpen(false)}>
-            <Box sx={{ position: "absolute", left: 0, top: "50%", transform: "translateY(-50%)", width: { xs: 220, sm: 300, md: 448 }, maxWidth: "42vw", zIndex: (theme) => theme.zIndex.modal }}>
+            <Box sx={{
+              position: "absolute",
+              left: 0,
+              top: "50%",
+              transform: "translateY(-50%)",
+              width: { xs: 220, sm: 300, md: 448 },
+              maxWidth: "42vw",
+              zIndex: (theme) => theme.zIndex.modal,
+              "@media (max-width: 1279.95px)": {
+                position: "relative",
+                left: "auto",
+                top: "auto",
+                transform: "none",
+                flex: "1 1 auto",
+                minWidth: 0,
+                width: "auto",
+                maxWidth: "none",
+              },
+            }}>
               <TextField
                 inputRef={searchInputRef}
                 fullWidth
@@ -254,24 +290,42 @@ export default function Header() {
 
           <HeaderNotificationCenter />
 
-          <Avatar
-            src={user?.profile_image || undefined}
-            alt={user?.full_name || "Profile"}
+          <IconButton
+            aria-label="Open profile settings"
             onClick={() => navigate("/settings")}
+            disableRipple
             sx={{
               width: 44,
               height: 44,
-              bgcolor: "#8247F5",
-              color: "#FFFFFF",
-              fontSize: 16,
-              fontWeight: 700,
-              border: "2px solid #FFFFFF",
-              boxShadow: "0 3px 8px rgba(31,41,80,.12)",
-              cursor: "pointer",
+              minWidth: 44,
+              p: 0,
+              flexShrink: 0,
+              borderRadius: "50%",
+              "&:hover": { background: "transparent" },
+              "&:focus-visible": { outline: "2px solid rgba(89,116,220,.5)", outlineOffset: 2 },
             }}
           >
-            AR
-          </Avatar>
+            <Avatar
+              src={user?.profile_image || undefined}
+              alt=""
+              aria-hidden="true"
+              sx={{
+                width: 44,
+                height: 44,
+                bgcolor: "#8247F5",
+                color: "#FFFFFF",
+                fontSize: 16,
+                fontWeight: 700,
+                border: "2px solid #FFFFFF",
+                boxShadow: "0 3px 8px rgba(31,41,80,.12)",
+                "@media (max-width: 1279.95px)": {
+                  flexShrink: 0,
+                },
+              }}
+            >
+              AR
+            </Avatar>
+          </IconButton>
         </Box>
       </Toolbar>
     </AppBar>

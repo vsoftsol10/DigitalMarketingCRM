@@ -655,6 +655,17 @@ export default function PlatformSection({
                         sm: 6,
                         md: 4,
                       }}
+                      sx={{
+                        minWidth: 0,
+                        "@media (max-width: 599.95px)": {
+                          "& > button .MuiTypography-root": {
+                            overflow: "visible",
+                            textOverflow: "clip",
+                            whiteSpace: "normal",
+                            overflowWrap: "anywhere",
+                          },
+                        },
+                      }}
                     >
                       <SocialAccountCard
                         account={account}

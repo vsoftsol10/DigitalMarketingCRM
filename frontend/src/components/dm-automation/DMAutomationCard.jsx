@@ -169,8 +169,8 @@ export default function DMAutomationCard({
       </Box>
 
       {/* Card Body */}
-      <Box sx={{ p: 2.25 }}>
-        <Stack direction="row" spacing={1.25} alignItems="center">
+      <Box sx={{ p: { xs: 2, sm: 2.25 }, minWidth: 0 }}>
+        <Stack direction="row" spacing={1.25} alignItems="center" sx={{ minWidth: 0 }}>
           <Box
             sx={{
               width: 36,
@@ -213,17 +213,19 @@ export default function DMAutomationCard({
               {automation.name}
             </Typography>
 
-            <Typography sx={TYPOGRAPHY.bodySmall}>
+            <Typography sx={{ ...TYPOGRAPHY.bodySmall, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {automation.organization}
             </Typography>
           </Box>
 
-          <Box sx={{ ml: "auto !important" }}>
+          <Box sx={{ ml: "auto !important", flexShrink: 0 }}>
             <IconButton
               size="small"
               aria-label="More automation options"
               sx={{
                 color: "#64748B",
+                width: 44,
+                height: 44,
               }}
             >
               <MoreHoriz fontSize="small" />
@@ -241,14 +243,16 @@ export default function DMAutomationCard({
             backgroundColor: "#F8FAFC",
           }}
         >
-          <Stack direction="row" spacing={1}>
-            <Typography sx={TYPOGRAPHY.bodySmall}>Content:</Typography>
+          <Stack direction="row" spacing={1} sx={{ minWidth: 0 }}>
+            <Typography sx={{ ...TYPOGRAPHY.bodySmall, flexShrink: 0 }}>Content:</Typography>
 
             <Typography
               sx={{
                 ...TYPOGRAPHY.bodySmall,
                 color: "#475569",
                 fontWeight: 500,
+                minWidth: 0,
+                flex: 1,
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
@@ -270,7 +274,9 @@ export default function DMAutomationCard({
             }
             size="small"
             sx={{
-              height: 30,
+              maxWidth: "100%",
+              height: "auto",
+              minHeight: 30,
               backgroundColor: "#EFF6FF",
               color: "#2563EB",
               borderRadius: "8px",
@@ -282,6 +288,8 @@ export default function DMAutomationCard({
                 ...TYPOGRAPHY.caption,
                 color: "#2563EB",
                 px: 1,
+                whiteSpace: "normal",
+                overflowWrap: "anywhere",
               },
             }}
           />
@@ -323,6 +331,7 @@ export default function DMAutomationCard({
               color: "#64748B",
               fontStyle: "italic",
               lineHeight: "21px",
+              overflowWrap: "anywhere",
               display: "-webkit-box",
               WebkitLineClamp: 3,
               WebkitBoxOrient: "vertical",
@@ -339,6 +348,13 @@ export default function DMAutomationCard({
           spacing={1}
           sx={{
             mt: 1.75,
+            minWidth: 0,
+            flexWrap: { xs: "wrap", sm: "nowrap" },
+            "& .MuiButton-root": {
+              minHeight: 40,
+              minWidth: 0,
+              flex: { xs: "1 1 100px", sm: "0 0 auto" },
+            },
           }}
         >
           <Button

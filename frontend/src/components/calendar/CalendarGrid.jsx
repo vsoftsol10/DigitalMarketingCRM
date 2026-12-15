@@ -94,17 +94,29 @@ export default function CalendarGrid({
 
   return (
     <Box
+      role="region"
+      aria-label="Calendar dates and events. Scroll horizontally to see all seven days."
+      tabIndex={0}
       sx={{
         width: "100%",
+        minWidth: 0,
 
         ...calendarGlassSurfaceSx,
         borderRadius: { xs: "16px", sm: "18px" },
 
-        overflow: "hidden",
-        overflowX: { xs: "auto", sm: "hidden" },
+        overflowX: "auto",
         overflowY: "hidden",
+        overscrollBehaviorX: "contain",
+        WebkitOverflowScrolling: "touch",
+        scrollbarWidth: "thin",
+        scrollbarColor: "#CCD5E5 transparent",
         "&::-webkit-scrollbar": { height: 6 },
         "&::-webkit-scrollbar-thumb": { background: "#CCD5E5", borderRadius: 8 },
+        "&:focus-visible": {
+          outline: "2px solid",
+          outlineColor: "primary.main",
+          outlineOffset: 2,
+        },
       }}
     >
       <Box sx={{ minWidth: { xs: 680, md: 720, lg: 0 } }}>

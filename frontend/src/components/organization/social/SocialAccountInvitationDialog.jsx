@@ -325,8 +325,8 @@ export default function SocialAccountInvitationDialog({
           width: { xs: "calc(100vw - 24px)", sm: "min(1000px, calc(100vw - 32px))" },
           minWidth: { xs: "calc(100vw - 24px)", sm: "min(1000px, calc(100vw - 32px))" },
           maxWidth: { xs: "calc(100vw - 24px)", sm: 1000 },
-          height: { xs: "90vh", sm: "82vh" },
-          maxHeight: { xs: "90vh", sm: "82vh" },
+          height: { xs: "min(90dvh, calc(100dvh - 24px))", sm: "82vh" },
+          maxHeight: { xs: "calc(100dvh - 24px)", sm: "82vh" },
           flex: "0 0 auto",
         },
       }}
@@ -558,9 +558,31 @@ export default function SocialAccountInvitationDialog({
           </Button>
         </Stack>
       </DialogActions>
-      <Dialog open={Boolean(sharePlatform)} onClose={() => { if (!busy) { setSharePlatform(""); setShareEmail(""); } }} fullWidth maxWidth="xs" PaperProps={{ sx: { borderRadius: "18px", border: "1px solid #DDE3F1", boxShadow: "0 16px 36px rgba(31,41,80,.16)" } }}>
-        <DialogTitle sx={{ color: "#172554", fontWeight: 700, borderBottom: "1px solid #E5E9F1" }}>Share {platformOptions.find((option) => option.id === sharePlatform)?.label} invitation</DialogTitle>
-        <DialogContent sx={{ bgcolor: "#FFFFFF", pt: 2 }}>
+      <Dialog
+        open={Boolean(sharePlatform)}
+        onClose={() => { if (!busy) { setSharePlatform(""); setShareEmail(""); } }}
+        fullWidth
+        maxWidth="xs"
+        PaperProps={{
+          sx: {
+            width: { xs: "calc(100vw - 24px)", sm: "min(444px, calc(100vw - 64px))" },
+            maxWidth: { xs: "calc(100vw - 24px)", sm: 444 },
+            maxHeight: "calc(100dvh - 24px)",
+            m: { xs: 1.5, sm: 2 },
+            boxSizing: "border-box",
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+            borderRadius: "18px",
+            border: "1px solid #DDE3F1",
+            boxShadow: "0 16px 36px rgba(31,41,80,.16)",
+          },
+        }}
+      >
+        <DialogTitle sx={{ flexShrink: 0, color: "#172554", fontWeight: 700, overflowWrap: "anywhere", borderBottom: "1px solid #E5E9F1" }}>
+          Share {platformOptions.find((option) => option.id === sharePlatform)?.label} invitation
+        </DialogTitle>
+        <DialogContent sx={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", bgcolor: "#FFFFFF", pt: 2 }}>
           <Stack spacing={2} sx={{ pt: 1 }}>
             <Typography variant="body2" color="text.secondary">
               Send a platform-specific invitation for {organization?.name || "this organization"}.
@@ -578,9 +600,9 @@ export default function SocialAccountInvitationDialog({
             {error && <Alert severity="error">{error}</Alert>}
           </Stack>
         </DialogContent>
-        <DialogActions sx={{ borderTop: "1px solid #E5E9F1", p: 2, bgcolor: "#FFFFFF" }}>
+        <DialogActions sx={{ flexShrink: 0, flexDirection: { xs: "column-reverse", sm: "row" }, alignItems: { xs: "stretch", sm: "center" }, borderTop: "1px solid #E5E9F1", p: { xs: 1.5, sm: 2 }, bgcolor: "#FFFFFF", "& .MuiButton-root": { minHeight: 44, width: { xs: "100%", sm: "auto" } } }}>
           <Button onClick={() => { setSharePlatform(""); setShareEmail(""); }} disabled={busy} sx={{ color: "#475569", textTransform: "none" }}>Cancel</Button>
-          <Button variant="contained" onClick={sendPlatformEmail} disabled={busy || !sharePlatform} sx={{ borderRadius: "12px", px: 2, textTransform: "none", background: "linear-gradient(110deg, #8B4BF5 0%, #3977F6 100%)", boxShadow: "none", "&:hover": { background: "linear-gradient(110deg, #7D3CEB 0%, #2F6EEA 100%)", boxShadow: "none" } }}>
+          <Button variant="contained" onClick={sendPlatformEmail} disabled={busy || !sharePlatform} sx={{ minHeight: 44, borderRadius: "12px", px: 2, textTransform: "none", background: "linear-gradient(110deg, #8B4BF5 0%, #3977F6 100%)", boxShadow: "none", "&:hover": { background: "linear-gradient(110deg, #7D3CEB 0%, #2F6EEA 100%)", boxShadow: "none" } }}>
             {action === `email-${sharePlatform}` ? <LoadingSpinner size={18} color="inherit" decorative /> : "Send invitation"}
           </Button>
         </DialogActions>

@@ -19,7 +19,7 @@ import {
 
 const buttonSx = {
   ...calendarPrimaryButtonSx,
-  minHeight: 42,
+  minHeight: { xs: 44, sm: 42 },
   px: { xs: 1.1, sm: 1.6 },
   minWidth: 0,
   flex: { xs: 1, sm: "0 1 auto" },
@@ -29,7 +29,7 @@ const buttonSx = {
 
 const secondaryButtonSx = {
   ...calendarSecondaryButtonSx,
-  minHeight: 42,
+  minHeight: { xs: 44, sm: 42 },
   px: { xs: 1.1, sm: 1.6 },
   minWidth: 0,
   flex: { xs: 1, sm: "0 1 auto" },
@@ -79,7 +79,7 @@ export default function CalendarEventActions({
         {/* Primary + secondary actions, grouped left */}
 
         <Stack
-          direction="row"
+          direction={{ xs: "column", sm: "row" }}
           spacing={1}
           sx={{ flex: 1, minWidth: 0, width: "100%" }}
         >

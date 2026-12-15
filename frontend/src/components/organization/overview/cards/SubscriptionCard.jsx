@@ -862,7 +862,9 @@ function DetailRow({ icon, label, value, valueColor = "#334155" }) {
           fontWeight: 500,
           color: valueColor,
           textAlign: "right",
-          whiteSpace: "nowrap",
+          minWidth: 0,
+          whiteSpace: { xs: "normal", sm: "nowrap" },
+          overflowWrap: { xs: "anywhere", sm: "normal" },
         }}
       >
         {value}
@@ -1193,7 +1195,7 @@ export default function SubscriptionCard({
     >
       <CardContent
         sx={{
-          p: 3,
+          p: { xs: 2, sm: 3 },
 
           "&:last-child": {
             pb: 3,
@@ -1259,9 +1261,10 @@ export default function SubscriptionCard({
                     lineHeight: "24px",
                     fontWeight: 700,
                     color: "#0F172A",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
+                    overflow: { xs: "visible", sm: "hidden" },
+                    textOverflow: { xs: "clip", sm: "ellipsis" },
+                    whiteSpace: { xs: "normal", sm: "nowrap" },
+                    overflowWrap: { xs: "anywhere", sm: "normal" },
                   }}
                 >
                   {formatPlan(subscriptionPlan)}
@@ -1432,6 +1435,10 @@ export default function SubscriptionCard({
               fontSize: 13,
               fontWeight: 600,
               cursor: onViewHistory ? "pointer" : "default",
+              minHeight: { xs: 44, sm: "auto" },
+              display: "inline-flex",
+              alignItems: "center",
+              textAlign: "left",
 
               "&:hover": {
                 textDecoration: onViewHistory ? "underline" : "none",

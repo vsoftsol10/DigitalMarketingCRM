@@ -15,9 +15,11 @@ export default function DashboardRecentActivityCard({
       sx={{
         position: "relative",
         overflow: "hidden",
+        minWidth: 0,
         border: "1px solid #DDE3F1",
         borderRadius: "20px",
-        height: { xs: 390, lg: 390 },
+        height: { xs: "auto", sm: 390 },
+        minHeight: 390,
         background: "#FFFFFF",
         boxShadow: "0 4px 12px rgba(41,55,103,.045)",
         "&::before": {
@@ -31,20 +33,20 @@ export default function DashboardRecentActivityCard({
 
         display: "flex",
         flexDirection: "column",
-        minHeight: 0,
       }}
     >
       <CardContent
         sx={{
           position: "relative",
           zIndex: 1,
-          p: 3,
+          p: { xs: 2.5, md: 3 },
 
           display: "flex",
           flexDirection: "column",
 
           flex: 1,
           minHeight: 0,
+          minWidth: 0,
 
           "&:last-child": {
             pb: 3,
@@ -84,12 +86,12 @@ export default function DashboardRecentActivityCard({
               fontSize: 15,
             }}
           >
-            <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1.5 }}>
+            <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1.5, width: "100%", minWidth: 0, px: 1, textAlign: "center" }}>
               <Box sx={{ width: 58, height: 58, borderRadius: "16px", display: "grid", placeItems: "center", bgcolor: "#F1F5F9", color: "#8292AE" }}>
                 <CheckCircleOutlineRoundedIcon sx={{ fontSize: 26 }} />
               </Box>
-              <Typography sx={{ fontSize: 16, fontWeight: 600, color: "#172554" }}>No recent activity</Typography>
-              <Typography sx={{ fontSize: 14, color: "#64748B" }}>Latest actions across your accounts will appear here.</Typography>
+              <Typography sx={{ fontSize: 16, fontWeight: 600, color: "#172554", overflowWrap: "anywhere" }}>No recent activity</Typography>
+              <Typography sx={{ fontSize: 14, color: "#64748B", overflowWrap: "anywhere" }}>Latest actions across your accounts will appear here.</Typography>
             </Box>
           </Box>
         ) : (
@@ -98,7 +100,7 @@ export default function DashboardRecentActivityCard({
               flex: 1,
               minHeight: 0,
 
-              overflowY: "auto",
+              overflowY: { xs: "visible", sm: "auto" },
 
               pr: 0.5,
 

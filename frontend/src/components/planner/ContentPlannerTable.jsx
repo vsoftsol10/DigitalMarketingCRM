@@ -111,7 +111,7 @@ export default function ContentPlannerTable({
         width: "100%",
         minHeight: loading && !hasIdeas ? 320 : undefined,
         position: "relative",
-        overflowX: { xs: "hidden", md: "auto" },
+        overflowX: "auto",
         overflowY: "hidden",
         "& .MuiTable-root": {
           tableLayout: "fixed",
@@ -218,7 +218,7 @@ export default function ContentPlannerTable({
           sx={{
             tableLayout: "fixed",
             width: "100%",
-            minWidth: { xs: 960, md: "100%" },
+            minWidth: { xs: 0, md: 960 },
             background: "transparent",
           }}
         >

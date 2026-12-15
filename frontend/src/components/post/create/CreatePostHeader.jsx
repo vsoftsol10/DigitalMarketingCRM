@@ -27,7 +27,7 @@ export default function CreatePostHeader({ showBack = true }) {
 
       {/* Title */}
 
-      <Typography sx={{ ...TYPOGRAPHY.pageTitle, color: "#102347", fontSize: { xs: 28, sm: 32 } }}>
+      <Typography sx={{ ...TYPOGRAPHY.pageTitle, color: "#102347", fontSize: { xs: 26, sm: 32 }, lineHeight: { xs: "32px", sm: "40px" }, overflowWrap: "anywhere" }}>
         Create Post
       </Typography>
 
@@ -38,6 +38,7 @@ export default function CreatePostHeader({ showBack = true }) {
           ...TYPOGRAPHY.pageDescription,
           mt: 1,
           color: "#667792",
+          overflowWrap: "anywhere",
         }}
       >
         Create, preview, and publish content across multiple social platforms.

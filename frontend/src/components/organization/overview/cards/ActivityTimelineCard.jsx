@@ -169,7 +169,7 @@ export default function ActivityTimelineCard({ organization }) {
     >
       <CardContent
         sx={{
-          p: 3,
+          p: { xs: 2, sm: 3 },
         }}
       >
         {/* Header */}
@@ -179,7 +179,7 @@ export default function ActivityTimelineCard({ organization }) {
         <Typography
           sx={{
             ...TYPOGRAPHY.sectionDescription,
-            mb: 4,
+            mb: { xs: 2, md: 4 },
           }}
         >
           Recent events for this organization
@@ -190,7 +190,7 @@ export default function ActivityTimelineCard({ organization }) {
         {activities.length === 0 && (
           <Box
             sx={{
-              py: 6,
+              py: { xs: 4, sm: 6 },
               display: "flex",
               justifyContent: "center",
               alignItems: "center",
@@ -217,7 +217,8 @@ export default function ActivityTimelineCard({ organization }) {
                 sx={{
                   display: "flex",
                   gap: 2,
-                  pb: index === activities.length - 1 ? 0 : 3,
+                  minWidth: 0,
+                  pb: index === activities.length - 1 ? 0 : { xs: 2, sm: 3 },
                 }}
               >
                 <Box
@@ -231,12 +232,13 @@ export default function ActivityTimelineCard({ organization }) {
                   }}
                 />
 
-                <Box>
+                <Box sx={{ minWidth: 0, flex: 1 }}>
                   <Typography
                     sx={{
                       fontSize: 16,
                       fontWeight: 600,
                       color: "#1E293B",
+                      overflowWrap: "anywhere",
                     }}
                   >
                     {activity.title || "-"}
@@ -246,6 +248,7 @@ export default function ActivityTimelineCard({ organization }) {
                     sx={{
                       mt: 0.5,
                       color: "#64748B",
+                      overflowWrap: "anywhere",
                     }}
                   >
                     {activity.description || "-"}
@@ -257,6 +260,7 @@ export default function ActivityTimelineCard({ organization }) {
                         mt: 0.5,
                         fontSize: 13,
                         color: "#94A3B8",
+                        overflowWrap: "anywhere",
                       }}
                     >
                       {new Date(activity.created_at).toLocaleString("en-US", {

@@ -42,6 +42,7 @@ export default function OrganizationGrid({
       sx={{
         position: "relative",
         width: "100%",
+        minWidth: 0,
         minHeight: organizations.length > 0 ? undefined : 280,
       }}
     >
@@ -49,7 +50,7 @@ export default function OrganizationGrid({
           CONTENT
       ===================================================== */}
 
-      <Grid container spacing={3}>
+      <Grid container spacing={3} sx={{ minWidth: 0 }}>
         {organizations.map((organization) => (
           <Grid
             key={organization.id}
@@ -58,6 +59,7 @@ export default function OrganizationGrid({
               md: 6,
               xl: 6,
             }}
+            sx={{ minWidth: 0 }}
           >
             <OrganizationCard
               organization={organization}

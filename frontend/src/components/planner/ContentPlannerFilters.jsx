@@ -63,10 +63,10 @@ export default function ContentPlannerFilters({
         display: "flex",
         alignItems: "center",
 
-        gap: 2,
+        gap: { xs: 1.25, sm: 2 },
 
-        mt: 4,
-        mb: 4,
+        mt: { xs: 2.5, sm: 4 },
+        mb: { xs: 2.5, sm: 4 },
 
         flexWrap: "wrap",
       }}
@@ -78,7 +78,8 @@ export default function ContentPlannerFilters({
       <Box
         sx={{
           flex: 1,
-          minWidth: { xs: "100%", md: 280 },
+          minWidth: { xs: 0, md: 280 },
+          width: { xs: "100%", md: "auto" },
         }}
       >
         <SearchField
@@ -109,9 +110,9 @@ export default function ContentPlannerFilters({
           onClick={onClearFilters}
           sx={{
             minHeight: 44,
-            width: { xs: "100%", sm: "auto" },
+            width: "auto",
 
-            px: 2,
+            px: { xs: 1.5, sm: 2 },
 
             borderRadius: "12px",
 

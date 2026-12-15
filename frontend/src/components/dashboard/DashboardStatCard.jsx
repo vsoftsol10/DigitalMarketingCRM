@@ -25,9 +25,10 @@ export default function DashboardStatCard({
       sx={{
         position: "relative",
         overflow: "hidden",
+        ...(dashboardVariant ? { minWidth: 0 } : {}),
         border: dashboardVariant ? "1px solid #E1E5F0" : "1px solid rgba(255,255,255,.88)",
         borderRadius: "22px",
-        minHeight: dashboardVariant ? 160 : 188,
+        minHeight: dashboardVariant ? { xs: 144, sm: 160 } : 188,
         height: "100%",
         background: dashboardVariant ? "#FFFFFF" : palette.surface,
         boxShadow: dashboardVariant ? "0 4px 12px rgba(41,55,103,.045)" : "0 15px 28px rgba(77,98,154,.16), 0 3px 8px rgba(80,99,151,.1), inset 0 2px 0 rgba(255,255,255,.95), inset 0 -2px 5px rgba(113,128,181,.09)",
@@ -67,12 +68,13 @@ export default function DashboardStatCard({
           },
         }}
       >
-        <Box sx={{ display: dashboardVariant ? "flex" : "block", alignItems: dashboardVariant ? "center" : undefined, mb: dashboardVariant ? 3.5 : 0 }}>
+        <Box sx={{ display: dashboardVariant ? "flex" : "block", alignItems: dashboardVariant ? "center" : undefined, mb: dashboardVariant ? { xs: 2, sm: 3.5 } : 0, ...(dashboardVariant ? { minWidth: 0 } : {}) }}>
         {/* Icon */}
         <Box
           sx={{
           width: dashboardVariant ? 34 : 62,
           height: dashboardVariant ? 34 : 62,
+          ...(dashboardVariant ? { flexShrink: 0 } : {}),
           borderRadius: dashboardVariant ? "10px" : "50%",
           bgcolor: dashboardVariant ? "transparent" : palette.iconSurface,
           border: dashboardVariant ? "none" : "2px solid rgba(255,255,255,.84)",
@@ -93,17 +95,18 @@ export default function DashboardStatCard({
             }}
           />
         </Box>
-        {dashboardVariant && <Typography sx={{ ml: 1, minWidth: 0, flex: 1, fontSize: 14, fontWeight: 500, color: "#64748B", lineHeight: 1.35 }}>{label}</Typography>}
+        {dashboardVariant && <Typography sx={{ ml: 1, minWidth: 0, flex: 1, fontSize: 14, fontWeight: 500, color: "#64748B", lineHeight: 1.35, overflowWrap: "anywhere" }}>{label}</Typography>}
         </Box>
 
         {/* Value */}
 
         <Typography
           sx={{
-            fontSize: dashboardVariant ? 34 : 32,
+            fontSize: dashboardVariant ? { xs: 28, sm: 34 } : 32,
             fontWeight: 700,
             color: "#0F172A",
             lineHeight: 1,
+            ...(dashboardVariant ? { overflowWrap: { xs: "anywhere", sm: "normal" } } : {}),
           }}
         >
           {loading ? <Skeleton width={96} height={34} sx={{ bgcolor: "rgba(81,100,150,0.12)" }} /> : value}

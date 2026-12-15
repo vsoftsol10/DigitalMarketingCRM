@@ -16,7 +16,7 @@ export default function DMAutomationGrid({
           md: "repeat(2, minmax(0, 1fr))",
           xl: "repeat(3, minmax(0, 1fr))",
         },
-        gap: 2.5,
+        gap: { xs: 2, sm: 2.5 },
         width: "100%",
       }}
     >

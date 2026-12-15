@@ -317,6 +317,7 @@ function PriceBlock({ label, value, color }) {
       sx={{
         flex: 1,
         textAlign: "center",
+        minWidth: 0,
       }}
     >
       <Typography
@@ -338,13 +339,15 @@ function PriceBlock({ label, value, color }) {
         sx={{
           mt: 0.35,
 
-          fontSize: "20px",
+          fontSize: { xs: "17px", sm: "20px" },
           fontWeight: 700,
           lineHeight: "26px",
 
           color,
 
-          whiteSpace: "nowrap",
+          minWidth: 0,
+          whiteSpace: { xs: "normal", sm: "nowrap" },
+          overflowWrap: { xs: "anywhere", sm: "normal" },
         }}
       >
         ₹{formatPrice(value)}
@@ -428,9 +431,11 @@ export default function PlanSummaryCard({ plan }) {
 
             mt: 0.45,
 
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
+            minWidth: 0,
+            whiteSpace: { xs: "normal", sm: "nowrap" },
+            overflow: { xs: "visible", sm: "hidden" },
+            textOverflow: { xs: "clip", sm: "ellipsis" },
+            overflowWrap: { xs: "anywhere", sm: "normal" },
           }}
         >
           {plan?.name || "Plan Name"}

@@ -35,6 +35,9 @@ export default function CalendarFilterField({
             PaperProps: {
               sx: {
                 mt: 0.75,
+                maxWidth: "calc(100vw - 16px)",
+                maxHeight: "calc(100dvh - 32px)",
+                overflowY: "auto",
                 border: "1px solid #DCE3F1",
                 borderRadius: "12px",
                 background: "#FFFFFF",

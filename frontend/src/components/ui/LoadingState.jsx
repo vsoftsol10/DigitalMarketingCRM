@@ -42,6 +42,8 @@ const variantSx = {
   },
   inline: {
     width: "fit-content",
+    maxWidth: "100%",
+    minWidth: 0,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
@@ -98,6 +100,8 @@ function LoadingIndicator({ loadingLabel, variant, minHeight, sx = {} }) {
           alignItems: "center",
           gap: variant === "inline" ? 1 : 1.15,
           px: 1,
+          minWidth: 0,
+          maxWidth: "100%",
         }}
       >
         <LoadingSpinner size={variant === "inline" ? 18 : 28} decorative />
@@ -111,6 +115,9 @@ function LoadingIndicator({ loadingLabel, variant, minHeight, sx = {} }) {
             letterSpacing: "0.16em",
             textAlign: "center",
             textTransform: "uppercase",
+            maxWidth: "100%",
+            minWidth: 0,
+            overflowWrap: "anywhere",
           }}
         >
           {loadingLabel}

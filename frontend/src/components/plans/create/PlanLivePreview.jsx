@@ -133,7 +133,7 @@ export default function PlanLivePreview() {
           sx={{
             mt: 0.35,
 
-            fontSize: "24px",
+            fontSize: { xs: "21px", sm: "24px" },
             fontWeight: 700,
             lineHeight: "30px",
 
@@ -143,9 +143,11 @@ export default function PlanLivePreview() {
 
             textAlign: "center",
 
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
+            minWidth: 0,
+            whiteSpace: { xs: "normal", sm: "nowrap" },
+            overflow: { xs: "visible", sm: "hidden" },
+            textOverflow: { xs: "clip", sm: "ellipsis" },
+            overflowWrap: { xs: "anywhere", sm: "normal" },
           }}
         >
           {values.name || "Plan Name"}
@@ -189,6 +191,7 @@ export default function PlanLivePreview() {
             display: "grid",
             gridTemplateColumns: "1fr 1fr",
             gap: 1.5,
+            minWidth: 0,
             p: 1.25,
             borderRadius: "12px",
             border: "1px solid #E6EAF4",
@@ -196,14 +199,16 @@ export default function PlanLivePreview() {
             "& > :nth-of-type(2)": { borderLeft: "1px solid #E0E5F0", pl: 1.5 },
           }}
         >
-          <Box>
+          <Box sx={{ minWidth: 0 }}>
             <Typography
               sx={{
-                fontSize: "20px",
+                fontSize: { xs: "17px", sm: "20px" },
                 fontWeight: 700,
                 lineHeight: "26px",
                 color: tone.accent,
                 textAlign: "center",
+                minWidth: 0,
+                overflowWrap: "anywhere",
               }}
             >
               ₹{formatPrice(values.monthly_price)}
@@ -220,14 +225,16 @@ export default function PlanLivePreview() {
             </Typography>
           </Box>
 
-          <Box>
+          <Box sx={{ minWidth: 0 }}>
             <Typography
               sx={{
-                fontSize: "20px",
+                fontSize: { xs: "17px", sm: "20px" },
                 fontWeight: 700,
                 lineHeight: "26px",
                 color: tone.accent,
                 textAlign: "center",
+                minWidth: 0,
+                overflowWrap: "anywhere",
               }}
             >
               ₹{formatPrice(values.yearly_price)}
@@ -289,11 +296,13 @@ export default function PlanLivePreview() {
 
               <Typography
                 sx={{
+                  minWidth: 0,
                   fontSize: "14px",
                   fontWeight: 400,
                   lineHeight: "21px",
 
                   color: "#475569",
+                  overflowWrap: "anywhere",
                 }}
               >
                 {item}

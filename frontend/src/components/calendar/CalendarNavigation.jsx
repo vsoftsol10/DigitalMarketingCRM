@@ -58,7 +58,9 @@ export default function CalendarNavigation({
         sm: 1,
       }}
       sx={{
-        flexShrink: 0,
+        minWidth: 0,
+        flexShrink: { xs: 1, sm: 0 },
+        flexWrap: { xs: "wrap", sm: "nowrap" },
 
         // Keeps the dropdown positioned
         // relative to the navigation area.
@@ -79,8 +81,8 @@ export default function CalendarNavigation({
         onClick={onPrevious}
         aria-label="Previous month"
         sx={{
-          width: { xs: 36, sm: 42 },
-          height: { xs: 36, sm: 42 },
+          width: { xs: 40, sm: 42 },
+          height: { xs: 40, sm: 42 },
 
           ...calendarGlassControlSx,
           borderRadius: "50%",
@@ -145,8 +147,8 @@ export default function CalendarNavigation({
         onClick={onNext}
         aria-label="Next month"
         sx={{
-          width: { xs: 36, sm: 42 },
-          height: { xs: 36, sm: 42 },
+          width: { xs: 40, sm: 42 },
+          height: { xs: 40, sm: 42 },
 
           ...calendarGlassControlSx,
           borderRadius: "50%",
@@ -244,7 +246,8 @@ export default function CalendarNavigation({
             sx={{
               position: "absolute",
 
-              top: "calc(100% + 8px)",
+              top: { xs: "auto", sm: "calc(100% + 8px)" },
+              bottom: { xs: "calc(100% + 8px)", sm: "auto" },
 
               left: 0,
 
@@ -252,9 +255,12 @@ export default function CalendarNavigation({
               zIndex: 1300,
 
               width: {
-                xs: 280,
+                xs: "min(280px, calc(100vw - 32px))",
                 sm: 320,
               },
+              maxWidth: "calc(100vw - 16px)",
+              maxHeight: "calc(100dvh - 24px)",
+              overflowY: "auto",
 
               p: 2,
 

@@ -276,6 +276,9 @@ export default function PlatformContentTypeRow({
         >
           <Typography
             sx={{
+              flex: "1 1 auto",
+              minWidth: 0,
+              pr: 1,
               fontSize: 13.5,
 
               color: selectedOptions.length
@@ -285,6 +288,7 @@ export default function PlatformContentTypeRow({
                   : "text.secondary",
 
               fontWeight: selectedOptions.length ? 500 : 400,
+              overflowWrap: "anywhere",
             }}
           >
             {selectedOptions.length
@@ -317,6 +321,7 @@ export default function PlatformContentTypeRow({
               color: "error.main",
 
               fontWeight: 500,
+              overflowWrap: "anywhere",
             }}
           >
             {invalidReason}
@@ -341,7 +346,13 @@ export default function PlatformContentTypeRow({
           }}
           slotProps={{
             paper: {
-              sx: { ...postMenuPaperSx, minWidth: 260, maxHeight: 320 },
+              sx: {
+                ...postMenuPaperSx,
+                minWidth: { xs: "min(260px, calc(100vw - 32px))", sm: 260 },
+                maxWidth: { xs: "calc(100vw - 32px)", sm: "calc(100vw - 64px)" },
+                maxHeight: "min(320px, calc(100dvh - 32px))",
+                overflowY: "auto",
+              },
             },
           }}
         >
@@ -449,7 +460,8 @@ export default function PlatformContentTypeRow({
 
                         color: "text.disabled",
 
-                        whiteSpace: "nowrap",
+                      whiteSpace: { xs: "normal", sm: "nowrap" },
+                      overflowWrap: "anywhere",
                       }}
                     >
                       Not available

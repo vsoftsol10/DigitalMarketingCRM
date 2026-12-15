@@ -27,9 +27,9 @@ export default function FormTextArea({
       name={name}
       control={control}
       render={({ field, fieldState }) => (
-        <Stack spacing={1}>
+        <Stack spacing={{ xs: 0.75, sm: 1 }} sx={{ minWidth: 0, width: "100%" }}>
           {label && (
-            <Typography sx={TYPOGRAPHY.inputLabel}>
+            <Typography sx={{ ...TYPOGRAPHY.inputLabel, "@media (max-width: 599.95px)": { overflowWrap: "anywhere" } }}>
               {label}
 
               {required && (
@@ -82,6 +82,14 @@ export default function FormTextArea({
               "& .MuiFormHelperText-root": {
                 ...TYPOGRAPHY.helperText,
                 ml: 0,
+                maxWidth: "100%",
+                whiteSpace: "normal",
+                overflowWrap: "anywhere",
+              },
+              "@media (max-width: 599.95px)": {
+                minWidth: 0,
+                width: "100%",
+                "& .MuiInputBase-root": { minWidth: 0 },
               },
             }}
           />

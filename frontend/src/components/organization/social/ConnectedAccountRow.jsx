@@ -862,12 +862,12 @@ function ConnectedAccountRow({
   return (
     <Box
       sx={{
+        width: "100%",
+        minWidth: 0,
+        boxSizing: "border-box",
         mt: 2,
-        px: {
-          xs: 2,
-          sm: 2.5,
-        },
-        py: 2,
+        px: { xs: 1.5, sm: 2.5 },
+        py: { xs: 1.5, sm: 2 },
         border: "1px solid #E5E9F1",
         borderRadius: "18px",
         background: "#FFFFFF",
@@ -898,8 +898,11 @@ function ConnectedAccountRow({
         direction="row"
         spacing={2}
         alignItems="center"
-        minWidth={0}
-        width="100%"
+        sx={{
+          minWidth: 0,
+          width: { xs: "100%", md: "auto" },
+          flex: { md: "1 1 0%" },
+        }}
       >
         {/* ==================================================
             PROFILE / PLATFORM AVATAR
@@ -949,9 +952,7 @@ function ConnectedAccountRow({
               fontSize: 16,
               fontWeight: 600,
               color: "#1E293B",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
+              overflowWrap: "anywhere",
               m: 0,
             }}
           >
@@ -967,9 +968,7 @@ function ConnectedAccountRow({
               mt: 0.35,
               fontSize: 13,
               color: "#64748B",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
+              overflowWrap: "anywhere",
             }}
           >
             {username
@@ -1019,6 +1018,7 @@ function ConnectedAccountRow({
                 mt: 0.4,
                 fontSize: 12,
                 color: "#DC2626",
+                overflowWrap: "anywhere",
               }}
             >
               {actionError}
@@ -1038,6 +1038,9 @@ function ConnectedAccountRow({
         justifyContent="flex-end"
         flexShrink={0}
         sx={{
+          minWidth: 0,
+          maxWidth: "100%",
+          flex: { md: "0 0 auto" },
           width: {
             xs: "100%",
             md: "auto",
@@ -1129,6 +1132,7 @@ function ConnectedAccountRow({
             aria-label={`Reconnect ${accountName}`}
             sx={{
               height: PILL_HEIGHT,
+              minHeight: { xs: 44, md: PILL_HEIGHT },
               minWidth: 92,
               borderRadius: "10px",
               borderColor: "#CBD5E1",
@@ -1159,6 +1163,7 @@ function ConnectedAccountRow({
             aria-label={`Disconnect ${accountName}`}
             sx={{
               height: PILL_HEIGHT,
+              minHeight: { xs: 44, md: PILL_HEIGHT },
               minWidth: 92,
               borderRadius: "10px",
               color: "#64748B",

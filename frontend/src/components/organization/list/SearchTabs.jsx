@@ -44,6 +44,8 @@ export default function SearchTabs({
       elevation={0}
       sx={{
         ...organizationCardSx,
+        width: "100%",
+        minWidth: 0,
         mt: 0,
       }}
     >
@@ -57,6 +59,7 @@ export default function SearchTabs({
           borderBottom: "1px solid #E5E9F1",
           gap: { xs: 1.5, md: 3 },
           flexWrap: { xs: "wrap", md: "nowrap" },
+          minWidth: 0,
         }}
       >
         <TextField
@@ -79,6 +82,7 @@ export default function SearchTabs({
             maxWidth: 820,
             minWidth: { xs: "100%", md: 0 },
             flex: "1 1 auto",
+            boxSizing: "border-box",
 
             "& .MuiOutlinedInput-root": {
               height: 50,
@@ -102,6 +106,9 @@ export default function SearchTabs({
         />
 
         <Tabs
+          variant="scrollable"
+          scrollButtons="auto"
+          allowScrollButtonsMobile
           value={activeTab}
           onChange={(_, value) => onTabChange?.(value)}
           TabIndicatorProps={{
@@ -111,6 +118,9 @@ export default function SearchTabs({
           }}
           sx={{
             minHeight: 48,
+            minWidth: 0,
+            width: { xs: "100%", md: "auto" },
+            maxWidth: { xs: "100%", md: "none" },
             flexShrink: 0,
             "& .MuiTabs-indicator": { display: "none" },
             "& .MuiTabs-flexContainer": { gap: { xs: 0, sm: 0.5 } },
@@ -162,6 +172,7 @@ export default function SearchTabs({
       <Box
         sx={{
           p: { xs: 2, md: 3 },
+          minWidth: 0,
           background: "#FFFFFF",
         }}
       >

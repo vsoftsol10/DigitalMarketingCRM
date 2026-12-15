@@ -38,6 +38,17 @@ export default function PrimaryButton({
         "&:hover": {
           bgcolor: "#1D4ED8",
         },
+        "@media (max-width: 599.95px)": {
+          height: "auto",
+          minHeight: height,
+          minWidth: 0,
+          maxWidth: "100%",
+          py: 1,
+          whiteSpace: "normal",
+          overflowWrap: "anywhere",
+          lineHeight: 1.35,
+          "& .MuiButton-startIcon, & .MuiButton-endIcon": { flexShrink: 0 },
+        },
         ...sx,
       }}
     >

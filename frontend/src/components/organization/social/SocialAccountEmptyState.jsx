@@ -50,6 +50,9 @@ export default function SocialAccountEmptyState({
       role="region"
       aria-label={title}
       sx={{
+        width: "100%",
+        minWidth: 0,
+        boxSizing: "border-box",
         minHeight: 190,
 
         px: {
@@ -116,6 +119,10 @@ export default function SocialAccountEmptyState({
       <Typography
         component="h3"
         sx={{
+          "@media (max-width: 599.95px)": {
+            maxWidth: "100%",
+            overflowWrap: "anywhere",
+          },
           fontSize: 16,
 
           fontWeight: 600,
@@ -137,7 +144,7 @@ export default function SocialAccountEmptyState({
       <Typography
         sx={{
           mt: 0.75,
-
+          width: { xs: "100%", sm: "auto" },
           maxWidth: 540,
 
           fontSize: 14,
@@ -145,6 +152,7 @@ export default function SocialAccountEmptyState({
           lineHeight: 1.6,
 
           color: "#64748B",
+          "@media (max-width: 599.95px)": { overflowWrap: "anywhere" },
         }}
       >
         {description}
@@ -166,6 +174,7 @@ export default function SocialAccountEmptyState({
             minWidth: 150,
 
             height: 38,
+            maxWidth: "100%",
 
             px: 2,
 
@@ -180,6 +189,13 @@ export default function SocialAccountEmptyState({
             fontSize: 13,
 
             fontWeight: 600,
+            "@media (max-width: 599.95px)": {
+              minWidth: 0,
+              height: "auto",
+              minHeight: 44,
+              whiteSpace: "normal",
+              overflowWrap: "anywhere",
+            },
 
             boxShadow: "none",
 

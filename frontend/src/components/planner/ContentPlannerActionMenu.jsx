@@ -38,6 +38,8 @@ export default function ContentPlannerActionMenu({
         size="small"
         sx={{
           color: "#64748B",
+          minWidth: { xs: 40, md: 32 },
+          minHeight: { xs: 40, md: 32 },
           border: "1px solid #DDE3F1",
           background: "#FFFFFF",
           boxShadow: "none",

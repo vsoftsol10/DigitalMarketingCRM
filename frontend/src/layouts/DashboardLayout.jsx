@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Outlet } from "react-router-dom";
 import { Box } from "@mui/material";
 
@@ -5,6 +6,8 @@ import Sidebar from "../components/layout/sidebar/Sidebar";
 import Header from "../components/layout/Header";
 
 export default function DashboardLayout() {
+  const [navigationOpen, setNavigationOpen] = useState(false);
+
   return (
     <Box
       sx={{
@@ -14,7 +17,10 @@ export default function DashboardLayout() {
         backgroundImage: "linear-gradient(110deg, #EDF1FF 0%, #F1EDFF 55%, #EFE8FF 100%)",
       }}
     >
-      <Sidebar />
+      <Sidebar
+        open={navigationOpen}
+        onClose={() => setNavigationOpen(false)}
+      />
 
       <Box
         sx={{
@@ -24,7 +30,10 @@ export default function DashboardLayout() {
           flexDirection: "column",
         }}
       >
-        <Header />
+        <Header
+          onMenuClick={() => setNavigationOpen(true)}
+          navigationOpen={navigationOpen}
+        />
 
         {/* <Box
           component="main"
@@ -40,9 +49,13 @@ export default function DashboardLayout() {
           sx={{
             flex: 1,
             minWidth: 0,
-            px: 5,
+            boxSizing: "border-box",
+            px: { xs: 2, sm: 3, lg: 5 },
             py: 4,
             overflowY: "auto",
+            "@media (max-width: 1279.95px)": {
+              width: "100%",
+            },
           }}
         >
           <Box

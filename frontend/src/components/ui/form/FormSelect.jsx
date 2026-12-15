@@ -35,9 +35,9 @@ export default function FormSelect({
       name={name}
       control={control}
       render={({ field, fieldState }) => (
-        <Stack spacing={0.75}>
+        <Stack spacing={0.75} sx={{ minWidth: 0, "@media (max-width: 599.95px)": { width: "100%" } }}>
           {label && (
-            <Typography sx={TYPOGRAPHY.inputLabel}>
+            <Typography sx={{ ...TYPOGRAPHY.inputLabel, "@media (max-width: 599.95px)": { overflowWrap: "anywhere" } }}>
               {label}
 
               {required && (
@@ -62,6 +62,27 @@ export default function FormSelect({
               {...field}
               displayEmpty
               {...props}
+              MenuProps={{
+                ...props.MenuProps,
+                PaperProps: {
+                  ...props.MenuProps?.PaperProps,
+                  sx: [
+                    {
+                      "@media (max-width: 599.95px)": {
+                        maxWidth: "calc(100vw - 32px)",
+                        maxHeight: "min(320px, calc(100dvh - 32px))",
+                        overflowY: "auto",
+                        overflowX: "hidden",
+                        "& .MuiMenuItem-root": {
+                          whiteSpace: "normal",
+                          overflowWrap: "anywhere",
+                        },
+                      },
+                    },
+                    props.MenuProps?.PaperProps?.sx,
+                  ],
+                },
+              }}
               renderValue={(selected) => {
                 if (!selected) {
                   return (
@@ -128,6 +149,11 @@ export default function FormSelect({
                   px: 1.75,
                 },
                 ...(fieldState.error ? errorInputSx : {}),
+                "@media (max-width: 599.95px)": {
+                  minWidth: 0,
+                  width: "100%",
+                  "& .MuiSelect-select": { minWidth: 0 },
+                },
               }}
             >
               <MenuItem value="">
@@ -151,6 +177,9 @@ export default function FormSelect({
                   ...TYPOGRAPHY.helperText,
                   mt: 0.5,
                   ...(fieldState.error ? errorMessageSx : {}),
+                  maxWidth: "100%",
+                  whiteSpace: "normal",
+                  overflowWrap: "anywhere",
                 }}
               >
                 {fieldState.error?.message ||

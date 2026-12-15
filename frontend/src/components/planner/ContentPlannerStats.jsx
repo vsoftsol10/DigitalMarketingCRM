@@ -36,12 +36,12 @@ export default function ContentPlannerStats({ statistics = {} }) {
   ];
 
   return (
-    <Grid container spacing={3}>
+    <Grid container spacing={{ xs: 1.5, sm: 3 }}>
       {items.map((item) => (
         <Grid
           key={item.label}
           size={{
-            xs: 12,
+            xs: 6,
             sm: 6,
             lg: 3,
           }}

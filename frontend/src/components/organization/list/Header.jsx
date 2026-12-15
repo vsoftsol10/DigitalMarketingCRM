@@ -15,6 +15,7 @@ export default function Header({
   return (
     <Box
       sx={{
+        minWidth: 0,
         display: "flex",
         justifyContent: "space-between",
         alignItems: { xs: "stretch", sm: "center" },
@@ -23,14 +24,15 @@ export default function Header({
         flexDirection: { xs: "column", sm: "row" },
       }}
     >
-      <Box>
-        <Typography sx={TYPOGRAPHY.pageTitle}>{title}</Typography>
+      <Box sx={{ minWidth: 0, flex: 1 }}>
+        <Typography sx={{ ...TYPOGRAPHY.pageTitle, overflowWrap: "anywhere" }}>{title}</Typography>
 
         <Typography
           sx={{
             ...TYPOGRAPHY.pageDescription,
             mt: 0.75,
             color: "#64748B",
+            overflowWrap: "anywhere",
           }}
         >
           {description}
@@ -43,6 +45,9 @@ export default function Header({
         onClick={() => navigate(buttonPath)}
         sx={{
           height: 48,
+          width: { xs: "100%", sm: "auto" },
+          minWidth: 0,
+          whiteSpace: "normal",
           px: 2.5,
           borderRadius: "14px",
           textTransform: "none",

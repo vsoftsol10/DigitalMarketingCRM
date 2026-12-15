@@ -125,7 +125,21 @@ export default function PublishAccountsField({ organizations = [] }) {
           ) : (
             <Grid container spacing={1.5}>
               {accounts.map((account) => (
-                <Grid key={account.id} size={{ xs: 12, sm: 6 }}>
+                <Grid
+                  key={account.id}
+                  size={{ xs: 12, sm: 6 }}
+                  sx={{
+                    minWidth: 0,
+                    "@media (max-width: 599.95px)": {
+                      "& > button .MuiTypography-root": {
+                        overflow: "visible",
+                        textOverflow: "clip",
+                        whiteSpace: "normal",
+                        overflowWrap: "anywhere",
+                      },
+                    },
+                  }}
+                >
                   <SocialAccountCard account={{ ...account, platform: String(account.platform).toUpperCase(), accountName: account.pageName }} selected={selectedAccountIds.includes(account.id)} onChange={toggleAccount} plannerStyle />
                 </Grid>
               ))}

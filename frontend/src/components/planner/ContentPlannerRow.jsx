@@ -57,6 +57,12 @@ export default function ContentPlannerRow({ idea, onDelete, onView }) {
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
+                "@media (max-width: 899.95px)": {
+                  overflow: "visible",
+                  textOverflow: "clip",
+                  whiteSpace: "normal",
+                  overflowWrap: "anywhere",
+                },
               }}
             >
               {idea.caption || "—"}
@@ -75,6 +81,12 @@ export default function ContentPlannerRow({ idea, onDelete, onView }) {
                 whiteSpace: "nowrap",
                 maxWidth: "100%",
                 display: "block",
+                "@media (max-width: 899.95px)": {
+                  overflow: "visible",
+                  textOverflow: "clip",
+                  whiteSpace: "normal",
+                  overflowWrap: "anywhere",
+                },
               }}
             >
               {idea.description || ""}
@@ -100,7 +112,7 @@ export default function ContentPlannerRow({ idea, onDelete, onView }) {
       {/* Platforms */}
 
       <TableCell data-label="Platform">
-        <Stack direction="row" alignItems="center" spacing={0.75} sx={{ minHeight: 28 }}>
+        <Stack direction="row" alignItems="center" spacing={0.75} sx={{ minHeight: 28, flexWrap: { xs: "wrap", md: "nowrap" } }}>
           {platforms.length ? platforms.map(([key, label]) => {
             const PlatformIcon = PLATFORM_ICONS[key] || LanguageOutlinedIcon;
             const iconColor = PLATFORM_COLORS[key]?.iconColor || "#667995";
@@ -144,8 +156,9 @@ export default function ContentPlannerRow({ idea, onDelete, onView }) {
           sx={{
             fontSize: 14,
             color: "#64748B",
-            width: 160,
+            width: { xs: "auto", md: 160 },
             whiteSpace: "nowrap",
+            "@media (max-width: 899.95px)": { whiteSpace: "normal", overflowWrap: "anywhere" },
           }}
         >
           {formatTargetDateTime(idea.target_publish_date, idea.target_publish_time)}
@@ -164,6 +177,7 @@ export default function ContentPlannerRow({ idea, onDelete, onView }) {
             aria-label={`View ${idea.caption || "content idea"}`}
             sx={{
               minWidth: 0,
+              minHeight: { xs: 40, md: 0 },
               px: 0.75,
               py: 0.5,
               borderRadius: "9px",

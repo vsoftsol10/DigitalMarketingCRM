@@ -196,9 +196,13 @@ export default function InsightsExportDialog({ open, mode, scope, organization, 
       maxWidth="md"
       sx={{
         "& .MuiDialog-paper": {
-          width: { xs: "calc(100% - 24px)", sm: "calc(100% - 48px)" },
+          width: { xs: "calc(100vw - 24px)", sm: "calc(100vw - 48px)" },
           maxWidth: 540,
-          maxHeight: "min(90vh, 900px)",
+          maxHeight: "min(calc(100dvh - 24px), 900px)",
+          m: { xs: 1.5, sm: 3 },
+          boxSizing: "border-box",
+          display: "flex",
+          flexDirection: "column",
           ...insightsGlassSurfaceSx,
           borderRadius: "20px",
           boxShadow: "0 16px 36px rgba(31,41,80,.16)",
@@ -220,9 +224,9 @@ export default function InsightsExportDialog({ open, mode, scope, organization, 
             </Typography>
           </Box>
         </Stack>
-        <IconButton aria-label="Close export dialog" onClick={() => { setAdsRows([]); onClose(); }} disabled={generating} sx={{ position: "absolute", right: 12, top: 12, width: 38, height: 38, color: "#64748B", border: "1px solid #D8DEEA", borderRadius: "10px", background: "#FFFFFF", "&:hover": { background: "#F8FAFC" } }}><CloseIcon /></IconButton>
+        <IconButton aria-label="Close export dialog" onClick={() => { setAdsRows([]); onClose(); }} disabled={generating} sx={{ position: "absolute", right: 12, top: 12, width: { xs: 44, sm: 38 }, height: { xs: 44, sm: 38 }, flexShrink: 0, color: "#64748B", border: "1px solid #D8DEEA", borderRadius: "10px", background: "#FFFFFF", "&:hover": { background: "#F8FAFC" } }}><CloseIcon /></IconButton>
       </DialogTitle>
-      <DialogContent dividers sx={{ px: { xs: 2, sm: 3 }, py: 2.25, borderColor: "#E5E9F1", background: "#FFFFFF", overflowY: "auto", overflowX: "hidden" }}>
+      <DialogContent dividers sx={{ px: { xs: 2, sm: 3 }, py: 2.25, flex: "1 1 auto", minHeight: 0, borderColor: "#E5E9F1", background: "#FFFFFF", overflowY: "auto", overflowX: "hidden" }}>
         <Stack spacing={2}>
           <Box sx={{ minHeight: 132, px: 2, py: 1.75, border: "1px solid #E5E9F1", borderRadius: "14px", background: "#F8FAFC", boxShadow: "none", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center" }}>
             <Box sx={{ width: 44, height: 44, mb: 0.75, borderRadius: "11px", display: "grid", placeItems: "center", background: "#ECFDF3", color: "#039855", border: "1px solid #D1FADF" }}>
@@ -252,11 +256,33 @@ export default function InsightsExportDialog({ open, mode, scope, organization, 
 
           {mode === "add_ads" && <Box sx={{ pt: 1.5, borderTop: "1px solid #E5E9F1" }}>
             <Typography variant="subtitle2" fontWeight={700} mb={1} sx={{ color: "#172B4D" }}>Meta Ads (optional, up to 5 rows)</Typography>
-            <Box sx={{ width: "100%", overflowX: "hidden", border: "1px solid #E1E6F0", borderRadius: "12px", overflow: "hidden", background: "#FFFFFF", boxShadow: "none" }}>
+            <Box
+              role="region"
+              aria-label="Meta Ads rows. Scroll horizontally to view all columns."
+              tabIndex={0}
+              sx={{
+                width: "100%",
+                minWidth: 0,
+                overflowX: "auto",
+                overflowY: "hidden",
+                overscrollBehaviorX: "contain",
+                WebkitOverflowScrolling: "touch",
+                scrollbarWidth: "thin",
+                scrollbarColor: "#CBD5E1 transparent",
+                "&::-webkit-scrollbar": { height: 6 },
+                "&::-webkit-scrollbar-thumb": { background: "#CBD5E1", borderRadius: 8 },
+                "&:focus-visible": { boxShadow: "inset 0 0 0 2px #7B61E8" },
+                border: "1px solid #E1E6F0",
+                borderRadius: "12px",
+                background: "#FFFFFF",
+                boxShadow: "none",
+              }}
+            >
               <Table
                 size="small"
                 sx={{
                   width: "100%",
+                  minWidth: { xs: 360, sm: 0 },
                   tableLayout: "fixed",
                   borderCollapse: "separate",
                   borderSpacing: 0,
@@ -322,7 +348,7 @@ export default function InsightsExportDialog({ open, mode, scope, organization, 
           </Box>}
         </Stack>
       </DialogContent>
-      <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 1.75, borderTop: "1px solid #E5E9F1", background: "#FFFFFF", gap: 1 }}>
+      <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 1.75, flexWrap: { xs: "wrap", sm: "nowrap" }, borderTop: "1px solid #E5E9F1", background: "#FFFFFF", gap: 1, flex: "0 0 auto", "& > .MuiButton-root": { minWidth: 0, maxWidth: "100%", flex: { xs: "1 1 120px", sm: "0 0 auto" }, minHeight: 44, whiteSpace: { xs: "normal", sm: "nowrap" }, lineHeight: 1.35 } }}>
         <Button onClick={() => { setAdsRows([]); onClose(); }} disabled={generating} sx={insightsSecondaryButtonSx}>Cancel</Button>
         <Button variant="contained" onClick={generateReport} disabled={!exportComplete || !adsValid} sx={{ ...insightsPrimaryButtonSx, px: 2.25, py: 1 }}>
           {generating ? "Generating…" : "Generate Report"}
@@ -350,7 +376,7 @@ export default function InsightsExportDialog({ open, mode, scope, organization, 
     >
       <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", color: "#172554", background: "#FFFFFF", borderBottom: "1px solid #E5E9F1" }}>
         Report Preview
-        <IconButton aria-label="Close report preview" onClick={() => setViewerOpen(false)} sx={{ width: 38, height: 38, color: "#64748B", border: "1px solid #D8DEEA", borderRadius: "10px", background: "#FFFFFF", "&:hover": { background: "#F8FAFC" } }}><CloseIcon /></IconButton>
+        <IconButton aria-label="Close report preview" onClick={() => setViewerOpen(false)} sx={{ width: { xs: 44, sm: 38 }, height: { xs: 44, sm: 38 }, flexShrink: 0, color: "#64748B", border: "1px solid #D8DEEA", borderRadius: "10px", background: "#FFFFFF", "&:hover": { background: "#F8FAFC" } }}><CloseIcon /></IconButton>
       </DialogTitle>
       <DialogContent dividers sx={{ flex: "1 1 auto", minHeight: 0, display: "flex", overflow: "hidden", p: { xs: 1, sm: 2 }, borderColor: "#E5E9F1", background: "#F8FAFC" }}><Box sx={{ width: "100%", height: "100%", minHeight: 0, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", border: "1px solid #E1E6F0", borderRadius: "14px", background: "#FFFFFF", boxShadow: "none" }}>
         {imageUrl && <img src={imageUrl} alt="Generated Insights report" style={{ display: "block", width: "auto", height: "auto", maxWidth: "100%", maxHeight: "100%", objectFit: "contain", margin: "0 auto", boxShadow: "0 3px 16px #182b4a22" }} />}

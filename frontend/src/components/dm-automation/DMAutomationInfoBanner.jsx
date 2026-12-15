@@ -55,7 +55,7 @@ export default function DMAutomationInfoBanner({ activeCount }) {
             display: "flex",
             alignItems: "center",
             flexWrap: "wrap",
-            lineHeight: "40px", // icon height (40) oda match agum
+            lineHeight: { xs: 1.5, sm: "40px" },
           }}
         >
           DM Automation works with your{" "}

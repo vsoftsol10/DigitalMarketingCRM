@@ -43,6 +43,9 @@ export const insightsSecondaryButtonSx = {
 
 export const insightsMenuPaperSx = {
   mt: 0.75,
+  maxWidth: "calc(100vw - 16px)",
+  maxHeight: "calc(100dvh - 24px)",
+  overflowY: "auto",
   border: "1px solid #DDE3F1",
   borderRadius: "12px",
   background: "#FFFFFF",

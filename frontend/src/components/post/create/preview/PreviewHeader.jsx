@@ -105,6 +105,12 @@ export default function PreviewHeader({
             textOverflow: "ellipsis",
 
             whiteSpace: "nowrap",
+            "@media (max-width: 599.95px)": {
+              overflow: "visible",
+              textOverflow: "clip",
+              whiteSpace: "normal",
+              overflowWrap: "anywhere",
+            },
           }}
         >
           {organization?.name || "Organization"}
@@ -123,6 +129,12 @@ export default function PreviewHeader({
             textOverflow: "ellipsis",
 
             whiteSpace: "nowrap",
+            "@media (max-width: 599.95px)": {
+              overflow: "visible",
+              textOverflow: "clip",
+              whiteSpace: "normal",
+              overflowWrap: "anywhere",
+            },
           }}
         >
           {accountText

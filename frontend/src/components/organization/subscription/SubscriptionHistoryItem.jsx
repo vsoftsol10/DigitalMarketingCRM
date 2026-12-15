@@ -104,7 +104,7 @@ export default function SubscriptionHistoryItem({
           boxShadow: "0 2px 8px rgba(41,55,103,.04)",
         }}
       >
-        <Stack direction="row" spacing={2} alignItems="flex-start">
+        <Stack direction="row" spacing={{ xs: 1.25, sm: 2 }} alignItems="flex-start" sx={{ minWidth: 0 }}>
         <Box
           sx={{
             width: 42,
@@ -144,6 +144,7 @@ export default function SubscriptionHistoryItem({
             spacing={1}
             alignItems="center"
             justifyContent="space-between"
+            sx={{ minWidth: 0, gap: 1, flexWrap: { xs: "wrap", sm: "nowrap" } }}
           >
             <Typography
               sx={{
@@ -151,6 +152,9 @@ export default function SubscriptionHistoryItem({
                 lineHeight: "22px",
                 fontWeight: 700,
                 color: "#0F172A",
+                minWidth: 0,
+                flex: "1 1 auto",
+                overflowWrap: "anywhere",
               }}
             >
               {formatPlan(subscription.plan_name)}
@@ -161,6 +165,7 @@ export default function SubscriptionHistoryItem({
               label={formatStatus(subscription.status)}
               sx={{
                 height: 26,
+                flexShrink: 0,
 
                 borderRadius: "999px",
 
@@ -184,6 +189,7 @@ export default function SubscriptionHistoryItem({
 
               fontSize: 13,
               color: "#657899",
+              overflowWrap: "anywhere",
             }}
           >
             {formatBillingCycle(subscription.billing_cycle)}
@@ -224,6 +230,7 @@ export default function SubscriptionHistoryItem({
               sx={{
                 fontSize: 13,
                 color: "#64748B",
+              overflowWrap: "anywhere",
               }}
             >
               {formatDate(subscription.expiry_date)}

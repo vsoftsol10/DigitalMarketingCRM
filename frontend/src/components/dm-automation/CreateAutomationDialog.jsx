@@ -18,7 +18,7 @@ import {
   Typography,
 } from "@mui/material";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { TYPOGRAPHY } from "../../theme/typography";
 
@@ -94,6 +94,7 @@ export default function CreateAutomationDialog({
   const [activeStep, setActiveStep] = useState(0);
 
   const [form, setForm] = useState(INITIAL_FORM);
+  const dialogContentRef = useRef(null);
 
   const isEditMode = Boolean(initialData);
 
@@ -137,6 +138,7 @@ export default function CreateAutomationDialog({
 
   const handleContinue = async () => {
     if (activeStep < STEPS.length - 1) {
+      if (dialogContentRef.current) dialogContentRef.current.scrollTop = 0;
       setActiveStep((current) => current + 1);
       return;
     }
@@ -145,6 +147,7 @@ export default function CreateAutomationDialog({
   };
 
   const handleBack = () => {
+    if (dialogContentRef.current) dialogContentRef.current.scrollTop = 0;
     setActiveStep((current) => Math.max(current - 1, 0));
   };
 
@@ -154,10 +157,22 @@ export default function CreateAutomationDialog({
       onClose={handleClose}
       fullWidth
       maxWidth="md"
+      scroll="paper"
+      sx={{
+        "& .MuiDialog-container": {
+          px: { xs: 1, sm: 0 },
+          py: { xs: 1, sm: 0 },
+        },
+      }}
       PaperProps={{
         sx: {
-          width: "100%",
+          width: { xs: "calc(100% - 16px)", sm: "calc(100% - 64px)" },
           maxWidth: 720,
+          maxHeight: { xs: "calc(100dvh - 16px)", sm: "calc(100dvh - 64px)" },
+          m: { xs: 1, sm: 4 },
+          display: "flex",
+          flexDirection: "column",
+          boxSizing: "border-box",
 
           borderRadius: "18px",
 
@@ -173,7 +188,7 @@ export default function CreateAutomationDialog({
 
       <DialogTitle
         sx={{
-          px: 2.5,
+          px: { xs: 2, sm: 2.5 },
           py: 2,
 
           minHeight: 64,
@@ -183,6 +198,8 @@ export default function CreateAutomationDialog({
           justifyContent: "space-between",
 
           borderBottom: "1px solid #E2E8F0",
+          flex: "0 0 auto",
+          minWidth: 0,
         }}
       >
         <Typography sx={TYPOGRAPHY.cardTitle}>Create Automation</Typography>
@@ -193,6 +210,9 @@ export default function CreateAutomationDialog({
           aria-label="Close create automation dialog"
           sx={{
             color: "#94A3B8",
+            width: 44,
+            height: 44,
+            flexShrink: 0,
           }}
         >
           <Close fontSize="small" />
@@ -204,9 +224,14 @@ export default function CreateAutomationDialog({
       ====================================================== */}
 
       <DialogContent
+        ref={dialogContentRef}
         sx={{
-          px: 2.5,
-          py: 2.5,
+          px: { xs: 2, sm: 2.5 },
+          py: { xs: 2, sm: 2.5 },
+          flex: "1 1 auto",
+          minHeight: { xs: 100, sm: 0 },
+          overflowY: "auto",
+          overscrollBehaviorY: "contain",
         }}
       >
         {/* Stepper */}
@@ -215,13 +240,18 @@ export default function CreateAutomationDialog({
           activeStep={activeStep}
           sx={{
             mb: 3,
+            minWidth: 0,
 
             "& .MuiStep-root": {
-              px: 0.5,
+              px: { xs: 0, sm: 0.5 },
+              minWidth: 0,
             },
 
             "& .MuiStepLabel-label": {
               ...TYPOGRAPHY.caption,
+              whiteSpace: "nowrap",
+              fontSize: { xs: 10, sm: "inherit" },
+              "@media (max-width: 479.95px)": { display: "none" },
             },
 
             "& .MuiStepLabel-label.Mui-active": {
@@ -258,7 +288,8 @@ export default function CreateAutomationDialog({
 
         <Box
           sx={{
-            minHeight: 250,
+            minHeight: { xs: 200, sm: 250 },
+            minWidth: 0,
           }}
         >
           {activeStep === 0 && (
@@ -318,12 +349,20 @@ export default function CreateAutomationDialog({
 
       <Box
         sx={{
-          px: 2.5,
+          px: { xs: 2, sm: 2.5 },
           py: 1.75,
 
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
+          flexWrap: { xs: "wrap", sm: "nowrap" },
+          gap: 1,
+          flex: "0 0 auto",
+          "@media (max-height: 400px)": {
+            flexWrap: "nowrap",
+            "& > .MuiButton-root": { flex: "0 0 auto" },
+            "& > .MuiBox-root": { flex: "0 0 auto" },
+          },
 
           borderTop: "1px solid #E2E8F0",
         }}
@@ -333,6 +372,8 @@ export default function CreateAutomationDialog({
           sx={{
             ...TYPOGRAPHY.button,
             color: "#475569",
+            minHeight: 44,
+            minWidth: 64,
           }}
         >
           Cancel
@@ -342,7 +383,11 @@ export default function CreateAutomationDialog({
           sx={{
             display: "flex",
             alignItems: "center",
+            justifyContent: "flex-end",
             gap: 1,
+            flex: { xs: "1 1 100%", sm: "0 0 auto" },
+            minWidth: 0,
+            "@media (max-height: 400px)": { flex: "0 0 auto" },
           }}
         >
           {activeStep > 0 && (
@@ -353,7 +398,8 @@ export default function CreateAutomationDialog({
                 ...TYPOGRAPHY.button,
 
                 minWidth: 82,
-                height: 40,
+                height: 44,
+                minHeight: 44,
 
                 borderRadius: "10px",
 
@@ -369,6 +415,7 @@ export default function CreateAutomationDialog({
             variant="contained"
             onClick={handleContinue}
             disabled={submitting || !isStepValid(activeStep, form)}
+            sx={{ minHeight: 44, maxWidth: "100%", whiteSpace: "normal" }}
           >
             {submitting
               ? isEditMode

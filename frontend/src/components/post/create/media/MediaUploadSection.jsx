@@ -85,6 +85,7 @@ export default function MediaUploadSection({
               ...TYPOGRAPHY.helperText,
               color: "error.main",
               mt: -0.5,
+              overflowWrap: "anywhere",
             }}
           >
             {errors.media.message}
@@ -97,6 +98,7 @@ export default function MediaUploadSection({
               ...TYPOGRAPHY.helperText,
               color: "error.main",
               mt: -0.5,
+              overflowWrap: "anywhere",
             }}
           >
             {rejectedFiles.map(({ file, reason }) => (
@@ -138,6 +140,8 @@ export default function MediaUploadSection({
             spacing={1.5}
             sx={{
               pt: 0.25,
+              flexWrap: "wrap",
+              rowGap: 1,
             }}
           >
             <Button

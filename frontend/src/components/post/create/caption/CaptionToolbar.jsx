@@ -200,6 +200,7 @@ export default function CaptionToolbar() {
           display: "flex",
           alignItems: "center",
           width: "fit-content",
+          maxWidth: "100%",
           minHeight: 38,
           px: 0.5,
           border: "1px solid #DDE3F1",
@@ -215,6 +216,7 @@ export default function CaptionToolbar() {
             size="small"
             onClick={handleEmojiOpen}
             aria-label="Add emoji"
+            sx={{ minWidth: { xs: 40, sm: 32 }, minHeight: { xs: 40, sm: 32 } }}
           >
             <InsertEmoticonOutlinedIcon
               fontSize="small"
@@ -228,6 +230,7 @@ export default function CaptionToolbar() {
             size="small"
             onClick={handleHashtag}
             aria-label="Add hashtag"
+            sx={{ minWidth: { xs: 40, sm: 32 }, minHeight: { xs: 40, sm: 32 } }}
           >
             <TagOutlinedIcon fontSize="small" />
           </IconButton>
@@ -239,6 +242,7 @@ export default function CaptionToolbar() {
             size="small"
             onClick={handleMention}
             aria-label="Add mention"
+            sx={{ minWidth: { xs: 40, sm: 32 }, minHeight: { xs: 40, sm: 32 } }}
           >
             <AlternateEmailOutlinedIcon
               fontSize="small"
@@ -262,6 +266,7 @@ export default function CaptionToolbar() {
             onClick={handleClear}
             disabled={!caption}
             aria-label="Clear caption"
+            sx={{ minWidth: { xs: 40, sm: 32 }, minHeight: { xs: 40, sm: 32 } }}
           >
             <DeleteOutlineOutlinedIcon
               fontSize="small"

@@ -96,7 +96,7 @@ export default function ContentPlannerPostDetailsDialog({ open, idea, onClose })
         sx: {
           ...plannerCardSx,
           width: { xs: "calc(100% - 24px)", sm: "calc(100% - 48px)" },
-          maxHeight: { xs: "calc(100% - 24px)", sm: "calc(100% - 64px)" },
+          maxHeight: { xs: "calc(100dvh - 24px)", sm: "calc(100dvh - 64px)" },
           m: { xs: 1.5, sm: 4 },
           borderRadius: { xs: "16px", sm: "20px" },
           overflow: "hidden",

@@ -44,9 +44,10 @@ export default function PlanDetailsHeader({ plan, onBack, onEdit, onDelete }) {
 
               m: 0,
 
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
+              whiteSpace: { xs: "normal", sm: "nowrap" },
+              overflow: { xs: "visible", sm: "hidden" },
+              textOverflow: { xs: "clip", sm: "ellipsis" },
+              overflowWrap: { xs: "anywhere", sm: "normal" },
             }}
           >
             {plan.name}

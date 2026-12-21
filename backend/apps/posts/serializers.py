@@ -22,6 +22,8 @@ from .models import (
 from PIL import Image
 from rest_framework import serializers
 
+from apps.common.media_storage.validation import media_signature_matches
+
 from .models import PostMediaType
 
 
@@ -36,6 +38,19 @@ def validate_media_size(*, media_type, size):
         raise serializers.ValidationError(
             {"file": "Media exceeds the configured upload limit."}
         )
+
+
+def _matches_legacy_quicktime_header(prefix, size):
+    """Recognize older MOV files that start with an atom instead of ftyp."""
+    if len(prefix) < 8 or prefix[4:8] not in {b"moov", b"mdat", b"wide", b"free", b"skip"}:
+        return False
+    atom_size = int.from_bytes(prefix[:4], "big")
+    if atom_size == 1:
+        if len(prefix) < 16:
+            return False
+        atom_size = int.from_bytes(prefix[8:16], "big")
+        return 16 <= atom_size <= size
+    return atom_size == 0 or 8 <= atom_size <= size
 
 # ============================================================
 # POST TARGET INPUT
@@ -149,6 +164,19 @@ class PostMediaInputSerializer(serializers.Serializer):
         if content_type not in allowed_types:
             raise serializers.ValidationError(
                 {"file": "Unsupported video format for this application."}
+            )
+
+        try:
+            uploaded_file.seek(0)
+            prefix = uploaded_file.read(16)
+        finally:
+            uploaded_file.seek(0)
+        matches = media_signature_matches(content_type, prefix)
+        if content_type == "video/quicktime" and not matches:
+            matches = _matches_legacy_quicktime_header(prefix, uploaded_file.size)
+        if not matches:
+            raise serializers.ValidationError(
+                {"file": "Uploaded file does not match the declared video format."}
             )
 
 
@@ -304,7 +332,8 @@ class PostMediaReadSerializer(
         self,
         obj,
     ):
-        if not obj.file:
+        media_url = obj.media_access.url
+        if not media_url:
             return None
 
         request = self.context.get(
@@ -313,10 +342,10 @@ class PostMediaReadSerializer(
 
         if request:
             return request.build_absolute_uri(
-                obj.file.url,
+                media_url,
             )
 
-        return obj.file.url
+        return media_url
 
 
 class CalendarEventSerializer(serializers.Serializer):
@@ -362,11 +391,11 @@ class CalendarEventSerializer(serializers.Serializer):
                 {
                     "id": str(media.id),
                     "type": media.media_type,
-                    "url": media.file.url,
+                    "url": media.media_access.url,
                     "mime_type": media.mime_type,
                 }
                 for media in post.media.all()
-                if media.file
+                if media.media_access.url
             ],
         }
 
@@ -504,6 +533,11 @@ class PostCreateSerializer(
         write_only=True,
     )
 
+    r2_upload_session_ids = serializers.JSONField(
+        required=False,
+        write_only=True,
+    )
+
     def validate_timezone(
         self,
         value,
@@ -537,6 +571,12 @@ class PostCreateSerializer(
         attrs,
     ):
         media_asset_ids = attrs.get("media_asset_ids")
+        r2_upload_session_ids = attrs.get("r2_upload_session_ids")
+        if media_asset_ids is not None and r2_upload_session_ids is not None:
+            raise serializers.ValidationError(
+                "Cloudinary and R2 upload sessions cannot be mixed in one post request."
+            )
+
         if media_asset_ids is not None:
             if not isinstance(media_asset_ids, list) or not media_asset_ids:
                 raise serializers.ValidationError(
@@ -558,6 +598,35 @@ class PostCreateSerializer(
                     {
                         "media_asset_ids": (
                             "Use media asset IDs or multipart media, not both."
+                        )
+                    }
+                )
+
+        if r2_upload_session_ids is not None:
+            if not isinstance(r2_upload_session_ids, list) or not r2_upload_session_ids:
+                raise serializers.ValidationError(
+                    {
+                        "r2_upload_session_ids": (
+                            "R2 upload session IDs must be a non-empty list."
+                        )
+                    }
+                )
+
+            normalized_r2_ids = []
+            for upload_id in r2_upload_session_ids:
+                try:
+                    normalized_r2_ids.append(str(UUID(str(upload_id))))
+                except (TypeError, ValueError, AttributeError) as exc:
+                    raise serializers.ValidationError(
+                        {"r2_upload_session_ids": "R2 upload session IDs are invalid."}
+                    ) from exc
+            attrs["r2_upload_session_ids"] = normalized_r2_ids
+
+            if attrs.get("media"):
+                raise serializers.ValidationError(
+                    {
+                        "r2_upload_session_ids": (
+                            "Use R2 upload session IDs or multipart media, not both."
                         )
                     }
                 )

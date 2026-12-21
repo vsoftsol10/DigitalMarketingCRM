@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import settingsService from "../../services/settings.service";
+import profileImageUploadService, {
+  isInvalidProfileUpload,
+  profileErrorMessage,
+  safeHttpStatus,
+} from "../../services/profileImageUpload.service";
 import toast from "react-hot-toast";
 import { useAuthContext } from "../../context/AuthContext";
 
@@ -32,6 +37,12 @@ export default function useSettings() {
 
   const [profileUpdateError, setProfileUpdateError] = useState(null);
 
+  const [profileUploadProgress, setProfileUploadProgress] = useState(0);
+
+  const [profileUploadStage, setProfileUploadStage] = useState("");
+
+  const pendingProfileUploadRef = useRef(null);
+
   // ==========================================
   // PASSWORD CHANGE
   // ==========================================
@@ -53,7 +64,7 @@ export default function useSettings() {
 
       setProfile(data);
     } catch (error) {
-      console.error("Failed to fetch settings profile:", error);
+      console.warn("Profile fetch failed", { status: safeHttpStatus(error) });
 
       setProfile(null);
 
@@ -73,7 +84,11 @@ export default function useSettings() {
   // ==========================================
 
   useEffect(() => {
-    fetchProfile();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) fetchProfile();
+    });
+    return () => { active = false; };
   }, [fetchProfile]);
 
   // ==========================================
@@ -83,9 +98,37 @@ export default function useSettings() {
   const updateProfile = useCallback(async (data) => {
     setProfileUpdating(true);
     setProfileUpdateError(null);
+    setProfileUploadProgress(0);
+    setProfileUploadStage("");
 
+    let stage = "PROFILE_UPDATE";
     try {
-      const updatedProfile = await settingsService.updateProfile(data);
+      const payload = { ...data };
+      const profileImage = payload.profile_image;
+      delete payload.profile_image;
+
+      if (profileImage instanceof File) {
+        stage = "IMAGE_UPLOAD";
+        const verifiedUpload = await profileImageUploadService.uploadToR2(
+          profileImage,
+          {
+            pendingSession: pendingProfileUploadRef.current,
+            onSessionChange: (session) => {
+              pendingProfileUploadRef.current = session;
+            },
+            onProgress: setProfileUploadProgress,
+            onStageChange: setProfileUploadStage,
+          },
+        );
+        pendingProfileUploadRef.current = verifiedUpload.upload_session;
+        payload.profile_image_upload_id = verifiedUpload.upload_id;
+        setProfileUploadStage("SAVING");
+      }
+
+      stage = "PROFILE_UPDATE";
+      const updatedProfile = await settingsService.updateProfile(payload);
+      pendingProfileUploadRef.current = null;
+      setProfileUploadStage("");
 
       setProfile(updatedProfile);
       setUser((currentUser) => currentUser ? {
@@ -102,15 +145,19 @@ export default function useSettings() {
         data: updatedProfile,
       };
     } catch (error) {
-      console.error("Failed to update profile:", error);
-
-      const errorMessage =
-        error?.response?.data?.errors ||
-        error?.response?.data?.message ||
-        error?.message ||
-        "Unable to update profile.";
+      if (isInvalidProfileUpload(error)) {
+        pendingProfileUploadRef.current = null;
+      }
+      console.warn("Profile update failed", {
+        stage,
+        status: safeHttpStatus(error),
+      });
+      const errorMessage = profileErrorMessage(error, stage);
 
       setProfileUpdateError(errorMessage);
+      if (data.profile_image instanceof File) {
+        setProfileUploadStage("FAILED");
+      }
 
       return {
         success: false,
@@ -183,7 +230,7 @@ export default function useSettings() {
         data: response,
       };
     } catch (error) {
-      console.error("Failed to change password:", error);
+      console.warn("Password change failed", { status: safeHttpStatus(error) });
 
       const errorData = error?.response?.data;
 
@@ -224,6 +271,8 @@ export default function useSettings() {
 
     profileUpdating,
     profileUpdateError,
+    profileUploadProgress,
+    profileUploadStage,
 
     passwordChanging,
     passwordError,

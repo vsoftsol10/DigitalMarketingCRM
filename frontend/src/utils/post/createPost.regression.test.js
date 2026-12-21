@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { createPostSchema } from "../../validation/createPost.schema.js";
 import { buildCreatePostPayload } from "./createPostPayload.js";
+import { isMediaReadyForPost } from "./mediaUploadState.js";
 import { toggleContentTypeSelection } from "./contentTypeSelection.js";
 import {
   evaluatePlatform,
@@ -31,6 +32,21 @@ const tallPng = () => ({
   ...validPng("tall.png"),
   width: 1080,
   height: 1920,
+});
+
+test("Create Post waits for asynchronous R2 verification before submission", () => {
+  assert.equal(isMediaReadyForPost([
+    { status: "PROCESSING", r2UploadSessionId: null },
+  ]), false);
+  assert.equal(isMediaReadyForPost([
+    { status: "UPLOADED", r2UploadSessionId: "verified-video" },
+  ]), true);
+  assert.equal(isMediaReadyForPost([
+    { status: "UPLOADED", uploadSessionId: "cloudinary-asset" },
+  ]), true);
+  assert.equal(isMediaReadyForPost([
+    { status: "UPLOADED" },
+  ]), false);
 });
 
 test("one 9:16 PNG keeps Instagram Story available but not Post", () => {
@@ -180,6 +196,60 @@ test("Facebook content types expand only to selected Facebook accounts", () => {
   ]);
 });
 
+test("Create Post payload sends multiple verified R2 session IDs without multipart media", () => {
+  const payload = buildCreatePostPayload({
+    social_account_ids: ["instagram-1"],
+    platform_content_types: { INSTAGRAM: ["CAROUSEL"] },
+    media: [
+      {
+        file: { name: "one.jpg" },
+        type: "IMAGE",
+        status: "UPLOADED",
+        uploadOrganizationId: "org-1",
+        r2UploadSessionId: "r2-upload-1",
+      },
+      {
+        file: { name: "two.jpg" },
+        type: "IMAGE",
+        status: "UPLOADED",
+        uploadOrganizationId: "org-1",
+        r2UploadSessionId: "r2-upload-2",
+      },
+    ],
+    caption: "Carousel",
+    publish_type: "DRAFT",
+    timezone: "UTC",
+  }, [{ id: "instagram-1", platform: "INSTAGRAM" }]);
+
+  assert.deepEqual(payload.r2UploadSessionIds, ["r2-upload-1", "r2-upload-2"]);
+  assert.deepEqual(payload.mediaAssetIds, []);
+  assert.deepEqual(
+    payload.media.map((item) => item.r2_upload_session_id),
+    ["r2-upload-1", "r2-upload-2"],
+  );
+  assert.deepEqual(payload.targets, [
+    { social_account: "instagram-1", content_type: "CAROUSEL" },
+  ]);
+});
+
+test("Create Post payload keeps Cloudinary references and rejects mixed providers", () => {
+  const cloudinaryPayload = buildCreatePostPayload({
+    media: [{ file: null, type: "IMAGE", uploadSessionId: "cloudinary-1" }],
+  });
+  assert.deepEqual(cloudinaryPayload.mediaAssetIds, ["cloudinary-1"]);
+  assert.deepEqual(cloudinaryPayload.r2UploadSessionIds, []);
+
+  assert.throws(
+    () => buildCreatePostPayload({
+      media: [
+        { uploadSessionId: "cloudinary-1" },
+        { r2UploadSessionId: "r2-1" },
+      ],
+    }),
+    /cannot be mixed/,
+  );
+});
+
 function validCreateForm(overrides = {}) {
   return {
     organization: "org-1",
@@ -228,14 +298,14 @@ test("submit validation rejects each unavailable type and duplicate selections",
 });
 
 const uploadPolicy = {
-  image_max_size_bytes: 10_000_000,
-  video_max_size_bytes: 100_000_000,
+  image_max_size_bytes: 100_000_000,
+  video_max_size_bytes: 1_073_741_824,
 };
 
 test("shared picker/drop preflight accepts exact byte limits and rejects one byte over", () => {
   const cases = [
-    { type: "image/png", limit: 10_000_000, tooLarge: 10_000_001 },
-    { type: "video/mp4", limit: 100_000_000, tooLarge: 100_000_001 },
+    { type: "image/png", limit: 100_000_000, tooLarge: 100_000_001 },
+    { type: "video/mp4", limit: 1_073_741_824, tooLarge: 1_073_741_825 },
   ];
 
   for (const source of ["file picker", "drag and drop"]) {

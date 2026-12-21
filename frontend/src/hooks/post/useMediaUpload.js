@@ -185,6 +185,8 @@ import {
 } from "../../utils/post/media.utils";
 import formatApiErrorMessage from "../../utils/apiErrorMessage";
 import postMediaUploadService from "../../services/postMediaUpload.service";
+import r2PostMediaUploadService from "../../services/r2PostMediaUpload.service";
+import { CREATE_POST_MEDIA_PROVIDER } from "../../constants/postMediaProvider";
 
 const IMAGE_TYPES = [
   "image/jpeg",
@@ -197,6 +199,29 @@ const VIDEO_TYPES = [
   "video/quicktime",
 ];
 const EMPTY_MEDIA = [];
+
+function r2CompletionPatch(completed, file, organizationId) {
+  const metadata = completed.metadata || {};
+  return {
+    r2UploadSessionId: completed.upload_id,
+    r2PublicUrl: completed.public_url,
+    verifiedMetadata: metadata,
+    uploadProvider: "R2",
+    uploadOrganizationId: organizationId,
+    mime_type: metadata.content_type || file.type,
+    size: completed.file_size || file.size,
+    width: metadata.width ?? null,
+    height: metadata.height ?? null,
+    duration: metadata.duration ?? null,
+    frame_rate: metadata.frame_rate ?? null,
+    status: "UPLOADED",
+    progress: 100,
+    uploadError: "",
+    uploadRetryable: false,
+    uploadRetryAction: null,
+    uploadStage: null,
+  };
+}
 
 export default function useMediaUpload({
   config,
@@ -264,29 +289,99 @@ export default function useMediaUpload({
     }
 
     const controller = new AbortController();
-    uploadRequestsRef.current.set(mediaItem.id, true);
+    uploadRequestsRef.current.set(mediaItem.id, controller);
     abortControllersRef.current.set(mediaItem.id, controller);
+    const updateIfCurrent = (patch) => {
+      if (
+        !controller.signal.aborted
+        && abortControllersRef.current.get(mediaItem.id) === controller
+      ) {
+        updateMediaItem(mediaItem.id, patch);
+      }
+    };
 
     try {
-      updateMediaItem(mediaItem.id, {
+      updateIfCurrent({
         status: pendingFinalization ? "PROCESSING" : "UPLOADING",
         progress: pendingFinalization ? 100 : 0,
         uploadError: "",
+        uploadProvider: pendingFinalization?.provider || CREATE_POST_MEDIA_PROVIDER,
+        uploadOrganizationId: organizationId,
       });
 
       if (pendingFinalization) {
+        if (pendingFinalization.provider === "R2") {
+          const completed = await r2PostMediaUploadService.completeUpload(
+            pendingFinalization.organizationId,
+            pendingFinalization.uploadId,
+            { signal: controller.signal },
+          );
+          pendingFinalizationsRef.current.delete(mediaItem.id);
+          updateIfCurrent(
+            r2CompletionPatch(
+              completed,
+              mediaItem.file,
+              pendingFinalization.organizationId,
+            ),
+          );
+          return;
+        }
+
         const finalized = await postMediaUploadService.finalizeSession(
           pendingFinalization.organizationId,
           pendingFinalization.sessionId,
           pendingFinalization.uploadResponse,
         );
         pendingFinalizationsRef.current.delete(mediaItem.id);
-        updateMediaItem(mediaItem.id, {
+        updateIfCurrent({
           uploadSessionId: finalized.media_asset_id || pendingFinalization.sessionId,
           status: "UPLOADED",
           progress: 100,
           uploadError: "",
+          uploadProvider: "CLOUDINARY",
+          uploadOrganizationId: pendingFinalization.organizationId,
         });
+        return;
+      }
+
+      if (CREATE_POST_MEDIA_PROVIDER === "R2") {
+        updateIfCurrent({
+          uploadProvider: "R2",
+          uploadOrganizationId: organizationId,
+        });
+        let completed;
+        try {
+          completed = await r2PostMediaUploadService.uploadToR2(
+            organizationId,
+            mediaItem.file,
+            {
+              signal: controller.signal,
+              onProgress: (uploaded, total) => {
+                const progress = total > 0
+                  ? Math.min(100, Math.max(0, Math.round((uploaded / total) * 100)))
+                  : 0;
+                updateIfCurrent({ status: "UPLOADING", progress });
+              },
+              onUploaded: () => updateIfCurrent({
+                status: "PROCESSING",
+                progress: 100,
+                uploadStage: mediaItem.type === "VIDEO"
+                  ? "VERIFYING_VIDEO"
+                  : "VERIFYING_MEDIA",
+              }),
+            },
+          );
+        } catch (error) {
+          if (error?.pendingR2Finalization) {
+            pendingFinalizationsRef.current.set(mediaItem.id, {
+              ...error.pendingR2Finalization,
+              provider: "R2",
+            });
+          }
+          throw error;
+        }
+        pendingFinalizationsRef.current.delete(mediaItem.id);
+        updateIfCurrent(r2CompletionPatch(completed, mediaItem.file, organizationId));
         return;
       }
 
@@ -294,9 +389,11 @@ export default function useMediaUpload({
         organizationId,
         mediaItem.file,
       );
-      updateMediaItem(mediaItem.id, {
+      updateIfCurrent({
         uploadSessionId: session.session_id,
         status: "UPLOADING",
+        uploadProvider: "CLOUDINARY",
+        uploadOrganizationId: organizationId,
       });
 
       const uploadResponse = await postMediaUploadService.uploadToCloudinary(
@@ -312,7 +409,7 @@ export default function useMediaUpload({
             const progress = total > 0
               ? Math.min(100, Math.max(0, Math.round((uploaded / total) * 100)))
               : 0;
-            updateMediaItem(mediaItem.id, {
+            updateIfCurrent({
               status: "UPLOADING",
               progress,
             });
@@ -330,16 +427,21 @@ export default function useMediaUpload({
         uploadResponse,
       );
       pendingFinalizationsRef.current.delete(mediaItem.id);
-      updateMediaItem(mediaItem.id, {
+      updateIfCurrent({
         uploadSessionId: finalized.media_asset_id || session.session_id,
         status: "UPLOADED",
         progress: 100,
         uploadError: "",
+        uploadProvider: "CLOUDINARY",
+        uploadOrganizationId: organizationId,
       });
     } catch (error) {
+      if (abortControllersRef.current.get(mediaItem.id) !== controller) {
+        return;
+      }
       if (error?.name === "AbortError") {
         if (pendingFinalizationsRef.current.has(mediaItem.id)) {
-          updateMediaItem(mediaItem.id, {
+          updateIfCurrent({
             status: "FAILED",
             uploadError: "Upload verification was interrupted. Retry to finish.",
           });
@@ -347,24 +449,79 @@ export default function useMediaUpload({
         }
         // Return an interrupted item to LOCAL so a development StrictMode
         // remount or an explicit retry can safely start a fresh session.
-        updateMediaItem(mediaItem.id, {
+        updateIfCurrent({
           status: "LOCAL",
           uploadError: "",
           progress: 0,
         });
         return;
       }
-      updateMediaItem(mediaItem.id, {
+      updateIfCurrent({
         status: "FAILED",
-        uploadError: formatApiErrorMessage(error, {
-          fallback: "Media upload failed. Try again.",
-        }),
+        uploadRetryable: error?.retryable !== false,
+        uploadRetryAction: pendingFinalizationsRef.current.get(mediaItem.id)?.provider === "R2"
+          || Boolean(error?.pendingR2Finalization)
+          ? "VERIFY"
+          : "UPLOAD",
+        uploadError: error?.response?.status === 503
+          ? "Media storage is temporarily unavailable. Please try again."
+          : formatApiErrorMessage(error, {
+            fallback: "Media upload failed. Try again.",
+          }),
       });
     } finally {
-      uploadRequestsRef.current.delete(mediaItem.id);
-      abortControllersRef.current.delete(mediaItem.id);
+      if (abortControllersRef.current.get(mediaItem.id) === controller) {
+        uploadRequestsRef.current.delete(mediaItem.id);
+        abortControllersRef.current.delete(mediaItem.id);
+      }
     }
   }, [organizationId, updateMediaItem]);
+
+  const previousOrganizationIdRef = useRef(organizationId);
+  useEffect(() => {
+    const previousOrganizationId = previousOrganizationIdRef.current;
+    previousOrganizationIdRef.current = organizationId;
+    if (!previousOrganizationId || previousOrganizationId === organizationId) {
+      return;
+    }
+
+    const currentMedia = getValues("media") || [];
+    const hasOrganizationBoundMedia = currentMedia.some(
+      (item) => item.uploadOrganizationId && item.uploadOrganizationId !== organizationId,
+    );
+    if (!hasOrganizationBoundMedia) {
+      return;
+    }
+
+    currentMedia.forEach((item) => {
+      if (item.uploadOrganizationId && item.uploadOrganizationId !== organizationId) {
+        abortControllersRef.current.get(item.id)?.abort();
+        abortControllersRef.current.delete(item.id);
+        uploadRequestsRef.current.delete(item.id);
+        pendingFinalizationsRef.current.delete(item.id);
+      }
+    });
+
+    setValue(
+      "media",
+      currentMedia.map((item) => (item.uploadOrganizationId
+        && item.uploadOrganizationId !== organizationId
+        ? {
+          ...item,
+          status: "LOCAL",
+          progress: 0,
+          uploadError: "",
+          uploadSessionId: null,
+          r2UploadSessionId: null,
+          r2PublicUrl: null,
+          verifiedMetadata: null,
+          uploadProvider: null,
+          uploadOrganizationId: null,
+        }
+        : item)),
+      { shouldDirty: true, shouldValidate: true },
+    );
+  }, [getValues, organizationId, setValue]);
 
   useEffect(() => {
     if (!organizationId) {
@@ -377,6 +534,8 @@ export default function useMediaUpload({
 
   useEffect(() => () => {
     abortControllersRef.current.forEach((controller) => controller.abort());
+    abortControllersRef.current.clear();
+    uploadRequestsRef.current.clear();
   }, []);
 
   // ============================================================
@@ -656,7 +815,13 @@ export default function useMediaUpload({
       const target = (getValues("media") || []).find((item) => item.id === id);
       if (!target) return;
       updateMediaItem(id, { status: "LOCAL", uploadError: "", progress: 0 });
-      startUpload({ ...target, status: "LOCAL", uploadError: "", progress: 0 });
+      startUpload({
+        ...target,
+        status: "LOCAL",
+        uploadError: "",
+        uploadRetryAction: null,
+        progress: 0,
+      });
     },
   };
 }

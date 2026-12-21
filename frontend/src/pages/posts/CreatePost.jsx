@@ -32,6 +32,7 @@ import { createPostDefaultValues } from "../../constants/forms/createPostDefault
 import { createPostSchema } from "../../validation/createPost.schema";
 
 import { buildCreatePostPayload } from "../../utils/post/createPostPayload";
+import { isMediaReadyForPost } from "../../utils/post/mediaUploadState";
 import { getPlatformStates } from "../../utils/post/platformCapability.utils";
 
 import { CREATE_POST } from "../../data/post";
@@ -322,11 +323,16 @@ export default function CreatePost() {
       return;
     }
 
-    const pendingMedia = (data.media || []).filter(
-      (item) => item?.status !== "UPLOADED",
-    );
-    if (pendingMedia.length) {
+    if (!isMediaReadyForPost(data.media || [])) {
       toast.error("Wait for all media uploads to finish before saving the post.");
+      return;
+    }
+
+    const mediaFromOtherOrganization = (data.media || []).some(
+      (item) => item.uploadOrganizationId !== data.organization,
+    );
+    if (mediaFromOtherOrganization) {
+      toast.error("Wait for media to finish uploading for the selected organization.");
       return;
     }
 

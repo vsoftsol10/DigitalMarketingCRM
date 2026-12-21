@@ -12,12 +12,14 @@ from apps.social_accounts.models import (
 )
 from apps.activities.models import ActivityEventType, ActivitySource
 from apps.activities.services import create_activity_log
+from apps.common.models import R2UploadSession
 
 from .models import (
     MediaUploadSession,
     MediaUploadStatus,
     Post,
     PostMedia,
+    PostMediaStorageProvider,
     PostPlatform,
     PostPublishType,
     PostStatus,
@@ -69,7 +71,7 @@ def _validate_instagram_image_metadata(*, metadata, filename, media_index):
     ):
         raise MediaUploadValidationError(
             f"{label} is {width}x{height} with aspect ratio "
-            f"{aspect_ratio:.2f}; Instagram requires an aspect ratio "
+            f"{aspect_ratio:.4f}; Instagram requires an aspect ratio "
             "between 0.75 (3:4) and 1.91:1."
         )
 
@@ -185,6 +187,11 @@ def create_post(
         [],
     )
 
+    r2_upload_session_ids = validated_data.pop(
+        "r2_upload_session_ids",
+        [],
+    )
+
     publish_date = validated_data.pop(
         "publish_date",
         None,
@@ -211,7 +218,12 @@ def create_post(
         require_publishable=publish_type != PostPublishType.DRAFT,
     )
 
-    media_count = len(media_asset_ids or media_items)
+    if sum(bool(items) for items in (media_asset_ids, r2_upload_session_ids, media_items)) > 1:
+        raise MediaUploadValidationError(
+            "Use Cloudinary sessions, R2 sessions, or multipart media in one request."
+        )
+
+    media_count = len(media_asset_ids or r2_upload_session_ids or media_items)
     for target in targets:
         account = account_map[str(target["social_account"])]
         if (
@@ -228,6 +240,13 @@ def create_post(
             organization=organization,
             created_by=created_by,
             media_asset_ids=media_asset_ids,
+            targets=targets,
+        )
+    elif r2_upload_session_ids:
+        validate_r2_media_assets_for_targets(
+            organization=organization,
+            created_by=created_by,
+            r2_upload_session_ids=r2_upload_session_ids,
             targets=targets,
         )
     elif media_items:
@@ -281,6 +300,13 @@ def create_post(
             organization=organization,
             created_by=created_by,
             media_asset_ids=media_asset_ids,
+        )
+    elif r2_upload_session_ids:
+        create_post_media_from_r2_uploads(
+            post=post,
+            organization=organization,
+            created_by=created_by,
+            r2_upload_session_ids=r2_upload_session_ids,
         )
     else:
         create_post_media(
@@ -658,6 +684,62 @@ def create_post_media_from_uploads(
     return post_media_items
 
 
+def _validate_unique_upload_ids(upload_ids):
+    requested_ids = [str(item) for item in upload_ids]
+    if len(requested_ids) != len(set(requested_ids)):
+        raise MediaUploadValidationError(
+            "The same media upload cannot be attached more than once."
+        )
+    return requested_ids
+
+
+def create_post_media_from_r2_uploads(
+    *,
+    post,
+    organization,
+    created_by,
+    r2_upload_session_ids,
+):
+    """Attach completed, user-owned R2 objects without using Cloudinary storage."""
+
+    requested_ids = _validate_unique_upload_ids(r2_upload_session_ids)
+    sessions = list(
+        R2UploadSession.objects.select_for_update(of=("self",)).filter(
+            id__in=requested_ids,
+            organization=organization,
+            user=created_by,
+            status=R2UploadSession.Status.COMPLETED,
+            post_media__isnull=True,
+            expires_at__gt=timezone.now(),
+            is_deleted=False,
+        )
+    )
+    session_map = {str(session.id): session for session in sessions}
+    if len(session_map) != len(requested_ids):
+        raise MediaUploadValidationError(
+            "One or more R2 uploads are unavailable, not verified, or already attached."
+        )
+
+    post_media_items = [
+        PostMedia(
+            post=post,
+            media_type=session.media_type,
+            file="",
+            storage_provider=PostMediaStorageProvider.R2,
+            r2_upload_session=session,
+            r2_object_key=session.object_key,
+            original_filename=session.original_filename,
+            mime_type=session.content_type,
+            file_size=session.actual_size,
+            sort_order=index,
+        )
+        for index, session_id in enumerate(requested_ids)
+        for session in [session_map[session_id]]
+    ]
+    PostMedia.objects.bulk_create(post_media_items)
+    return post_media_items
+
+
 def validate_media_assets_for_targets(
     *,
     organization,
@@ -684,6 +766,49 @@ def validate_media_assets_for_targets(
                 "One or more media uploads are unavailable or not ready."
             )
 
+    _validate_media_sessions_for_targets(
+        organization=organization,
+        session_map=session_map,
+        media_asset_ids=media_asset_ids,
+        targets=targets,
+    )
+
+
+def validate_r2_media_assets_for_targets(
+    *,
+    organization,
+    created_by,
+    r2_upload_session_ids,
+    targets,
+):
+    """Apply existing destination preflight rules to completed R2 sessions."""
+
+    requested_ids = _validate_unique_upload_ids(r2_upload_session_ids)
+    sessions = R2UploadSession.objects.filter(
+        id__in=requested_ids,
+        organization=organization,
+        user=created_by,
+        status=R2UploadSession.Status.COMPLETED,
+        post_media__isnull=True,
+        expires_at__gt=timezone.now(),
+        is_deleted=False,
+    )
+    session_map = {str(session.id): session for session in sessions}
+    if len(session_map) != len(requested_ids):
+        raise MediaUploadValidationError(
+            "One or more R2 uploads are unavailable, not verified, or already attached."
+        )
+    _validate_media_sessions_for_targets(
+        organization=organization,
+        session_map=session_map,
+        media_asset_ids=requested_ids,
+        targets=targets,
+    )
+
+
+def _validate_media_sessions_for_targets(
+    *, organization, session_map, media_asset_ids, targets
+):
     account_ids = [item["social_account"] for item in targets]
     accounts = SocialAccount.objects.filter(
         id__in=account_ids,
@@ -715,7 +840,9 @@ def validate_media_assets_for_targets(
             height = int(metadata.get("height") or 0)
             frame_rate = float(metadata.get("frame_rate") or 0)
             if not duration or not width or not height:
-                raise ValueError("Video metadata could not be verified.")
+                raise MediaUploadValidationError(
+                    "Video metadata could not be verified."
+                )
 
             if platform == SocialPlatform.INSTAGRAM and content_type == "REEL":
                 if not 3 <= duration <= 900:

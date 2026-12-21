@@ -70,20 +70,99 @@ CLOUDINARY_STORAGE = {
     "API_SECRET": config("CLOUDINARY_API_SECRET"),
 }
 
+# R2 is configured for the Phase 1 storage foundation only. These values remain
+# optional at Django startup so existing Cloudinary deployments continue to
+# load unchanged. The R2 adapter validates them when an R2 operation is used.
+R2_ACCOUNT_ID = config("R2_ACCOUNT_ID", default="").strip()
+R2_ACCESS_KEY_ID = config("R2_ACCESS_KEY_ID", default="").strip()
+R2_SECRET_ACCESS_KEY = config("R2_SECRET_ACCESS_KEY", default="").strip()
+R2_BUCKET_NAME = config("R2_BUCKET_NAME", default="").strip()
+R2_ENDPOINT_URL = config("R2_ENDPOINT_URL", default="").strip()
+R2_REGION = config("R2_REGION", default="auto").strip()
+R2_PUBLIC_URL = config("R2_PUBLIC_URL", default="").strip()
+R2_PROFILE_STAGING_BUCKET_NAME = config("R2_PROFILE_STAGING_BUCKET_NAME", default="").strip()
+R2_PROFILE_STAGING_ACCESS_KEY_ID = config("R2_PROFILE_STAGING_ACCESS_KEY_ID", default="").strip()
+R2_PROFILE_STAGING_SECRET_ACCESS_KEY = config(
+    "R2_PROFILE_STAGING_SECRET_ACCESS_KEY", default=""
+).strip()
+PROFILE_IMAGE_PROCESSING_LEASE_SECONDS = config(
+    "PROFILE_IMAGE_PROCESSING_LEASE_SECONDS", default=300, cast=int
+)
+if PROFILE_IMAGE_PROCESSING_LEASE_SECONDS < 1:
+    raise ImproperlyConfigured("PROFILE_IMAGE_PROCESSING_LEASE_SECONDS must be positive.")
+R2_UPLOAD_URL_TTL_SECONDS = config(
+    "R2_UPLOAD_URL_TTL_SECONDS",
+    default=600,
+    cast=int,
+)
+R2_UPLOAD_SESSION_TTL_SECONDS = config(
+    "R2_UPLOAD_SESSION_TTL_SECONDS",
+    default=3600,
+    cast=int,
+)
+if not 1 <= R2_UPLOAD_URL_TTL_SECONDS <= 604800:
+    raise ImproperlyConfigured(
+        "R2_UPLOAD_URL_TTL_SECONDS must be between 1 and 604800."
+    )
+if R2_UPLOAD_SESSION_TTL_SECONDS < R2_UPLOAD_URL_TTL_SECONDS:
+    raise ImproperlyConfigured(
+        "R2_UPLOAD_SESSION_TTL_SECONDS must be at least R2_UPLOAD_URL_TTL_SECONDS."
+    )
+
 # Direct post-media uploads are signed by the API and sent from the browser
 # straight to Cloudinary. Keep these limits configurable per deployment/plan;
 # they are policy ceilings, not a promise that every destination accepts every
 # asset.
 MEDIA_UPLOAD_MAX_IMAGE_BYTES = config(
     "MEDIA_UPLOAD_MAX_IMAGE_BYTES",
-    default=10_000_000,
+    default=100_000_000,
     cast=int,
 )
 MEDIA_UPLOAD_MAX_VIDEO_BYTES = config(
     "MEDIA_UPLOAD_MAX_VIDEO_BYTES",
-    default=100_000_000,
+    default=1_073_741_824,
     cast=int,
 )
+
+# Facebook Page Photos documents a 10 MB limit. Keep a configurable safety
+# margin so generated JPEG derivatives remain comfortably below that boundary.
+FACEBOOK_IMAGE_OPTIMIZATION_MAX_BYTES = config(
+    "FACEBOOK_IMAGE_OPTIMIZATION_MAX_BYTES",
+    default=9_000_000,
+    cast=int,
+)
+if not 1 <= FACEBOOK_IMAGE_OPTIMIZATION_MAX_BYTES <= 9_000_000:
+    raise ImproperlyConfigured(
+        "FACEBOOK_IMAGE_OPTIMIZATION_MAX_BYTES must be between 1 and 9000000."
+    )
+FACEBOOK_IMAGE_OPTIMIZATION_MAX_PIXELS = config(
+    "FACEBOOK_IMAGE_OPTIMIZATION_MAX_PIXELS",
+    default=40_000_000,
+    cast=int,
+)
+if not 1 <= FACEBOOK_IMAGE_OPTIMIZATION_MAX_PIXELS <= 40_000_000:
+    raise ImproperlyConfigured(
+        "FACEBOOK_IMAGE_OPTIMIZATION_MAX_PIXELS must be between 1 and 40000000."
+    )
+FACEBOOK_IMAGE_UPLOAD_CONNECT_TIMEOUT_SECONDS = config(
+    "FACEBOOK_IMAGE_UPLOAD_CONNECT_TIMEOUT_SECONDS",
+    default=10,
+    cast=int,
+)
+FACEBOOK_IMAGE_UPLOAD_READ_TIMEOUT_SECONDS = config(
+    "FACEBOOK_IMAGE_UPLOAD_READ_TIMEOUT_SECONDS",
+    default=120,
+    cast=int,
+)
+if FACEBOOK_IMAGE_UPLOAD_CONNECT_TIMEOUT_SECONDS < 1:
+    raise ImproperlyConfigured(
+        "FACEBOOK_IMAGE_UPLOAD_CONNECT_TIMEOUT_SECONDS must be positive."
+    )
+if FACEBOOK_IMAGE_UPLOAD_READ_TIMEOUT_SECONDS < 1:
+    raise ImproperlyConfigured(
+        "FACEBOOK_IMAGE_UPLOAD_READ_TIMEOUT_SECONDS must be positive."
+    )
+
 MEDIA_UPLOAD_SESSION_TTL_SECONDS = config(
     "MEDIA_UPLOAD_SESSION_TTL_SECONDS",
     default=6 * 60 * 60,
@@ -244,6 +323,12 @@ DMC_RATE_LIMITS = {
     "media_upload_create": ((20, 60),),
     "media_upload_finalize": ((30, 60),),
     "media_upload_finalize_session": ((5, 60),),
+    "profile_image_upload_create": ((
+        config("PROFILE_IMAGE_UPLOAD_CREATE_PER_MINUTE", default=10, cast=int), 60
+    ),),
+    "profile_image_upload_complete": ((
+        config("PROFILE_IMAGE_UPLOAD_COMPLETE_PER_MINUTE", default=15, cast=int), 60
+    ),),
     "ai_caption_generate": ((5, 60), (100, 86400)),
     "publish_now": ((5, 60),),
     "publish_target_now": ((5, 60),),
@@ -365,6 +450,10 @@ CELERY_BEAT_SCHEDULE = {
     "cleanup-expired-media-upload-sessions": {
         "task": "apps.posts.tasks.cleanup_expired_media_upload_sessions_task",
         "schedule": 15 * 60.0,
+    },
+    "recover-stale-r2-video-inspections": {
+        "task": "apps.common.tasks.recover_stale_r2_video_inspections_task",
+        "schedule": 60.0,
     },
     "reconcile-ambiguous-instagram-publishes": {
         "task": "apps.posts.tasks.reconcile_ambiguous_instagram_publishes_task",

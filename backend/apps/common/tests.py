@@ -150,6 +150,35 @@ class CustomExceptionHandlerHeaderTests(SimpleTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data["errors"], {"name": ["This field is required."]})
 
+    def test_list_validation_error_preserves_messages(self):
+        response = custom_exception_handler(
+            ValidationError(["Upload session has expired.", "Start a new upload."]),
+            {},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["message"], "Upload session has expired.")
+        self.assertEqual(
+            response.data["errors"],
+            ["Upload session has expired.", "Start a new upload."],
+        )
+
+    def test_empty_list_error_remains_a_list(self):
+        response = custom_exception_handler(ValidationError([]), {})
+        self.assertEqual(response.data["message"], "Validation Error")
+        self.assertEqual(response.data["errors"], [])
+
+    def test_scalar_response_data_is_preserved(self):
+        from rest_framework.response import Response
+
+        with patch(
+            "apps.common.exception_handler.exception_handler",
+            return_value=Response("Invalid request.", status=400),
+        ):
+            response = custom_exception_handler(Exception(), {})
+        self.assertEqual(response.data["message"], "Invalid request.")
+        self.assertEqual(response.data["errors"], "Invalid request.")
+
     def test_authentication_challenge_header_is_preserved(self):
         from rest_framework.exceptions import NotAuthenticated
 

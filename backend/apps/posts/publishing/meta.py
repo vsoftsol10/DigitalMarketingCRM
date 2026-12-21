@@ -1,6 +1,10 @@
 import json
 import logging
+import re
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit, urlunsplit
+
+from django.utils import timezone
 
 from apps.integrations.instagram.client import InstagramAPIClient
 from apps.integrations.instagram.crypto import decrypt_token as decrypt_instagram_token
@@ -8,6 +12,7 @@ from apps.integrations.instagram.exceptions import InstagramAPIError
 from apps.integrations.instagram.selectors import get_active_instagram_credential
 from apps.integrations.meta.client import MetaAPIClient
 from apps.integrations.meta.credentials import MetaCredentialService
+from apps.integrations.meta.exceptions import MetaAPIError
 
 from .base import BasePublisher
 from .exceptions import (
@@ -15,9 +20,15 @@ from .exceptions import (
     ProviderPublishingError,
     PublishingValidationError,
 )
+from ..facebook_image_optimization import (
+    facebook_image_needs_optimization,
+    optimized_facebook_image,
+)
+from ..media_access import PostMediaAccess
 
 
 logger = logging.getLogger(__name__)
+FACEBOOK_UNPUBLISHED_PHOTO_MAX_AGE = timedelta(hours=23)
 
 
 class MetaPublisher(BasePublisher):
@@ -36,15 +47,103 @@ class MetaPublisher(BasePublisher):
     @staticmethod
     def _media(post_platform):
         media = list(post_platform.post.media.filter(is_deleted=False).order_by("sort_order"))
-        if not media or any(not item.file or not item.file.url.startswith("https://") for item in media):
+        if not media or any(
+            not MetaPublisher._media_access(item).url.startswith("https://")
+            for item in media
+        ):
             raise PublishingValidationError("Publishing requires secure, public media URLs.")
         return media
 
     @staticmethod
-    def _instagram_media_url(media):
-        """Return an Instagram-fetchable Cloudinary delivery URL."""
+    def _media_access(media):
+        """Use the model accessor, falling back to the historical FileField shape."""
+        access = getattr(media, "media_access", None)
+        return access if access is not None else PostMediaAccess(media)
 
-        url = media.file.url
+    @staticmethod
+    def _facebook_carousel_media_identity(media, index):
+        media_id = getattr(media, "pk", None) or getattr(media, "id", None)
+        if media_id is None:
+            raise PublishingValidationError(
+                "Facebook carousel media must have a stored media identifier."
+            )
+        return {
+            "post_media_id": str(media_id),
+            "sort_order": getattr(media, "sort_order", index),
+        }
+
+    @staticmethod
+    def _save_facebook_carousel_state(post_platform, carousel_state):
+        provider_state = getattr(post_platform, "provider_state", None)
+        provider_state = dict(provider_state) if isinstance(provider_state, dict) else {}
+        provider_state["facebook_carousel"] = carousel_state
+        post_platform.provider_state = provider_state
+        post_platform.save(update_fields=["provider_state", "updated_at"])
+
+    @staticmethod
+    def _facebook_carousel_saved_photo_id(saved_photo):
+        if not isinstance(saved_photo, dict):
+            return ""
+        photo_id = saved_photo.get("photo_id")
+        if not isinstance(photo_id, (str, int)) or isinstance(photo_id, bool):
+            return ""
+        photo_id = str(photo_id).strip()
+        if not photo_id:
+            return ""
+
+        confirmed_at = saved_photo.get("confirmed_at")
+        if not isinstance(confirmed_at, str):
+            return ""
+        try:
+            confirmed_at = datetime.fromisoformat(confirmed_at)
+        except ValueError:
+            return ""
+        if confirmed_at.tzinfo is None:
+            return ""
+        age = timezone.now() - confirmed_at
+        if age < timedelta(0) or age >= FACEBOOK_UNPUBLISHED_PHOTO_MAX_AGE:
+            return ""
+        return photo_id
+
+    @staticmethod
+    def _facebook_carousel_error_diagnostics(exc):
+        payload = getattr(exc, "error_payload", None)
+        error = payload.get("error") if isinstance(payload, dict) else None
+        error = error if isinstance(error, dict) else {}
+
+        def safe_code(value):
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+            if isinstance(value, str) and re.fullmatch(r"\d{1,12}", value):
+                return value
+            return None
+
+        trace = error.get("fbtrace_id")
+        if not isinstance(trace, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", trace):
+            trace = None
+        return safe_code(error.get("code")), safe_code(error.get("error_subcode")), trace
+
+    @staticmethod
+    def _ambiguous_facebook_carousel_error(message):
+        error = ProviderPublishingError(message)
+        error.ambiguous_media_publish = True
+        return error
+
+    @staticmethod
+    def _facebook_carousel_error_is_definitive(exc):
+        status_code = getattr(exc, "status_code", None)
+        return (
+            isinstance(exc, MetaAPIError)
+            and isinstance(status_code, int)
+            and 400 <= status_code < 500
+            and bool(getattr(exc, "error_payload", None))
+        )
+
+    @staticmethod
+    def _instagram_media_url(media):
+        """Return an Instagram-fetchable URL for the media provider."""
+
+        url = MetaPublisher._media_access(media).url
 
         if media.media_type != "IMAGE":
             return url
@@ -161,14 +260,12 @@ class MetaPublisher(BasePublisher):
                     "Facebook did not return a Reel upload session."
                 )
             reel_video_id = str(video_id)
-            reel_media.file.open("rb")
+            reel_access = self._media_access(reel_media)
+            reel_file = reel_access.open("rb")
             try:
-                reel_file = getattr(reel_media.file, "file", reel_media.file)
                 reel_file_size = reel_media.file_size
                 if not reel_file_size:
-                    reel_file_size = getattr(reel_file, "size", None)
-                if not reel_file_size:
-                    reel_file_size = reel_media.file.size
+                    reel_file_size = reel_access.size
                 api.upload_reel_video(
                     upload_url,
                     access_token=token,
@@ -176,7 +273,7 @@ class MetaPublisher(BasePublisher):
                     file_size=reel_file_size,
                 )
             finally:
-                reel_media.file.close()
+                reel_access.close()
             result = api.post(
                 f"/{account.platform_account_id}/video_reels",
                 access_token=token,
@@ -240,12 +337,10 @@ class MetaPublisher(BasePublisher):
                         file_size,
                         operation,
                     )
-                    story_media.file.open("rb")
-                    video_file = getattr(story_media.file, "file", story_media.file)
+                    story_access = self._media_access(story_media)
+                    video_file = story_access.open("rb")
                     if not file_size:
-                        file_size = getattr(video_file, "size", None)
-                    if not file_size:
-                        file_size = story_media.file.size
+                        file_size = story_access.size
                     logger.info(
                         "FACEBOOK_STORY_STAGE target_id=%s platform=facebook "
                         "media_type=%s duration=%s file_size=%s operation=%s event=complete",
@@ -284,7 +379,7 @@ class MetaPublisher(BasePublisher):
                             getattr(api, "last_response_status_code", None),
                         )
                     finally:
-                        story_media.file.close()
+                        story_access.close()
 
                     operation = "finish_request"
                     logger.info(
@@ -353,7 +448,7 @@ class MetaPublisher(BasePublisher):
                     uploaded = api.post(
                         f"/{account.platform_account_id}/photos",
                         access_token=token,
-                        data={"url": story_media.file.url, "published": "false"},
+                        data={"url": self._media_access(story_media).url, "published": "false"},
                     )
                     photo_id = uploaded.get("id")
                     if not photo_id:
@@ -413,21 +508,308 @@ class MetaPublisher(BasePublisher):
                     )
                     raise
         elif len(media) == 1 and media[0].media_type == "IMAGE":
-            result = api.post(f"/{account.platform_account_id}/photos", access_token=token,
-                              data={"url": media[0].file.url, "caption": caption})
+            image = media[0]
+            image_access = self._media_access(image)
+            if facebook_image_needs_optimization(image, image_access.size):
+                with optimized_facebook_image(image) as optimized_image:
+                    result = api.upload_page_photo(
+                        account.platform_account_id,
+                        access_token=token,
+                        caption=caption,
+                        image_file=optimized_image.file,
+                        file_size=optimized_image.size,
+                    )
+            else:
+                result = api.post(
+                    f"/{account.platform_account_id}/photos",
+                    access_token=token,
+                    data={"url": image_access.url, "caption": caption},
+                )
         elif len(media) == 1 and media[0].media_type == "VIDEO":
             result = api.post(f"/{account.platform_account_id}/videos", access_token=token,
-                              data={"file_url": media[0].file.url, "description": caption})
+                              data={"file_url": self._media_access(media[0]).url, "description": caption})
         elif all(item.media_type == "IMAGE" for item in media):
+            media_identity = [
+                self._facebook_carousel_media_identity(item, index)
+                for index, item in enumerate(media)
+            ]
+            existing_provider_state = getattr(post_platform, "provider_state", None)
+            existing_provider_state = (
+                existing_provider_state
+                if isinstance(existing_provider_state, dict)
+                else {}
+            )
+            carousel_state = existing_provider_state.get("facebook_carousel")
+            state_is_valid = (
+                isinstance(carousel_state, dict)
+                and carousel_state.get("media") == media_identity
+                and isinstance(carousel_state.get("photos"), list)
+                and len(carousel_state["photos"]) == len(media)
+                and all(
+                    isinstance(saved, dict)
+                    and saved.get("post_media_id") == identity["post_media_id"]
+                    and saved.get("sort_order") == identity["sort_order"]
+                    for saved, identity in zip(
+                        carousel_state["photos"],
+                        media_identity,
+                    )
+                )
+            )
+            if not state_is_valid:
+                if isinstance(carousel_state, dict) and (
+                    carousel_state.get("in_flight")
+                    or carousel_state.get("feed_post_id")
+                ):
+                    raise self._ambiguous_facebook_carousel_error(
+                        "Saved Facebook carousel state no longer matches the attached "
+                        "media; reconcile the previous provider operation before retrying."
+                    )
+                carousel_state = {
+                    "media": media_identity,
+                    "photos": [
+                        {**identity, "photo_id": None}
+                        for identity in media_identity
+                    ],
+                    "in_flight": None,
+                    "feed_post_id": None,
+                }
+                self._save_facebook_carousel_state(
+                    post_platform,
+                    carousel_state,
+                )
+
+            saved_feed_id = carousel_state.get("feed_post_id")
+            if isinstance(saved_feed_id, (str, int)) and not isinstance(saved_feed_id, bool):
+                saved_feed_id = str(saved_feed_id).strip()
+            else:
+                saved_feed_id = ""
+            if saved_feed_id:
+                return {"external_post_id": saved_feed_id}
+            if carousel_state.get("in_flight"):
+                in_flight = carousel_state["in_flight"]
+                phase = in_flight.get("phase", "unknown") if isinstance(in_flight, dict) else "unknown"
+                logger.warning(
+                    "FACEBOOK_CAROUSEL_AMBIGUOUS_RESUME target_id=%s stage=%s",
+                    getattr(post_platform, "id", None),
+                    phase,
+                )
+                raise self._ambiguous_facebook_carousel_error(
+                    "Facebook carousel publishing has an unresolved provider operation; "
+                    "reconcile it before retrying."
+                )
+
             attachments = []
-            for item in media:
-                uploaded = api.post(f"/{account.platform_account_id}/photos", access_token=token,
-                                    data={"url": item.file.url, "published": "false"})
-                if not uploaded.get("id"):
-                    raise ProviderPublishingError("Facebook did not return an uploaded media ID.")
-                attachments.append({"media_fbid": uploaded["id"]})
-            result = api.post(f"/{account.platform_account_id}/feed", access_token=token,
-                              data={"message": caption, "attached_media": json.dumps(attachments)})
+            for index, item in enumerate(media):
+                saved_photo = carousel_state["photos"][index]
+                photo_id = self._facebook_carousel_saved_photo_id(saved_photo)
+
+                if not photo_id:
+                    access = self._media_access(item)
+                    provider = str(
+                        getattr(access, "provider", None)
+                        or getattr(item, "storage_provider", "unknown")
+                    )
+                    original_size = access.size
+                    media_url = access.url
+                    mime_type = str(getattr(item, "mime_type", "") or "").lower()
+                    optimize = facebook_image_needs_optimization(item, original_size)
+                    logger.info(
+                        "FACEBOOK_CAROUSEL_IMAGE_UPLOAD target_id=%s image_index=%s "
+                        "provider=%s mime_type=%s original_size_bytes=%s "
+                        "optimized_size_bytes=%s stage=%s",
+                        getattr(post_platform, "id", None),
+                        index + 1,
+                        provider,
+                        mime_type,
+                        original_size,
+                        None,
+                        "optimization_start" if optimize else "url_upload_start",
+                    )
+
+                    if optimize:
+                        with optimized_facebook_image(item) as optimized_image:
+                            carousel_state["in_flight"] = {
+                                "phase": "photo_upload",
+                                "post_media_id": media_identity[index]["post_media_id"],
+                                "image_index": index,
+                            }
+                            self._save_facebook_carousel_state(
+                                post_platform,
+                                carousel_state,
+                            )
+                            try:
+                                uploaded = api.upload_page_photo(
+                                    account.platform_account_id,
+                                    access_token=token,
+                                    caption=None,
+                                    image_file=optimized_image.file,
+                                    file_size=optimized_image.size,
+                                    published=False,
+                                )
+                            except Exception as exc:
+                                code, subcode, fbtrace_id = (
+                                    self._facebook_carousel_error_diagnostics(exc)
+                                )
+                                logger.warning(
+                                    "FACEBOOK_CAROUSEL_IMAGE_UPLOAD target_id=%s "
+                                    "image_index=%s provider=%s original_size_bytes=%s "
+                                    "optimized_size_bytes=%s stage=photo_upload_failed "
+                                    "error_type=%s error_code=%s error_subcode=%s "
+                                    "fbtrace_id=%s",
+                                    getattr(post_platform, "id", None),
+                                    index + 1,
+                                    provider,
+                                    original_size,
+                                    optimized_image.size,
+                                    type(exc).__name__,
+                                    code,
+                                    subcode,
+                                    fbtrace_id,
+                                )
+                                if self._facebook_carousel_error_is_definitive(exc):
+                                    carousel_state["in_flight"] = None
+                                    self._save_facebook_carousel_state(
+                                        post_platform,
+                                        carousel_state,
+                                    )
+                                    raise
+                                raise self._ambiguous_facebook_carousel_error(
+                                    "Facebook carousel photo upload outcome could not be "
+                                    "confirmed; reconcile before retrying."
+                                ) from exc
+                    else:
+                        carousel_state["in_flight"] = {
+                            "phase": "photo_upload",
+                            "post_media_id": media_identity[index]["post_media_id"],
+                            "image_index": index,
+                        }
+                        self._save_facebook_carousel_state(
+                            post_platform,
+                            carousel_state,
+                        )
+                        try:
+                            uploaded = api.post(
+                                f"/{account.platform_account_id}/photos",
+                                access_token=token,
+                                data={"url": media_url, "published": "false"},
+                            )
+                        except Exception as exc:
+                            code, subcode, fbtrace_id = (
+                                self._facebook_carousel_error_diagnostics(exc)
+                            )
+                            logger.warning(
+                                "FACEBOOK_CAROUSEL_IMAGE_UPLOAD target_id=%s "
+                                "image_index=%s provider=%s original_size_bytes=%s "
+                                "optimized_size_bytes=%s stage=photo_upload_failed "
+                                "error_type=%s error_code=%s error_subcode=%s "
+                                "fbtrace_id=%s",
+                                getattr(post_platform, "id", None),
+                                index + 1,
+                                provider,
+                                original_size,
+                                None,
+                                type(exc).__name__,
+                                code,
+                                subcode,
+                                fbtrace_id,
+                            )
+                            if self._facebook_carousel_error_is_definitive(exc):
+                                carousel_state["in_flight"] = None
+                                self._save_facebook_carousel_state(
+                                    post_platform,
+                                    carousel_state,
+                                )
+                                raise
+                            raise self._ambiguous_facebook_carousel_error(
+                                "Facebook carousel photo upload outcome could not be "
+                                "confirmed; reconcile before retrying."
+                            ) from exc
+
+                    photo_id = uploaded.get("id") if isinstance(uploaded, dict) else None
+                    if (
+                        not isinstance(photo_id, (str, int))
+                        or isinstance(photo_id, bool)
+                        or not str(photo_id).strip()
+                    ):
+                        logger.warning(
+                            "FACEBOOK_CAROUSEL_IMAGE_UPLOAD target_id=%s image_index=%s "
+                            "provider=%s original_size_bytes=%s optimized_size_bytes=%s "
+                            "stage=photo_id_missing",
+                            getattr(post_platform, "id", None),
+                            index + 1,
+                            provider,
+                            original_size,
+                            optimized_image.size if optimize else None,
+                        )
+                        raise self._ambiguous_facebook_carousel_error(
+                            "Facebook did not return a carousel photo ID; reconcile "
+                            "before retrying."
+                        )
+
+                    photo_id = str(photo_id)
+                    saved_photo["photo_id"] = photo_id
+                    saved_photo["confirmed_at"] = timezone.now().isoformat()
+                    carousel_state["in_flight"] = None
+                    self._save_facebook_carousel_state(
+                        post_platform,
+                        carousel_state,
+                    )
+                    logger.info(
+                        "FACEBOOK_CAROUSEL_IMAGE_UPLOAD target_id=%s image_index=%s "
+                        "provider=%s original_size_bytes=%s optimized_size_bytes=%s "
+                        "stage=photo_uploaded",
+                        getattr(post_platform, "id", None),
+                        index + 1,
+                        provider,
+                        original_size,
+                        optimized_image.size if optimize else None,
+                    )
+
+                attachments.append({"media_fbid": photo_id})
+
+            carousel_state["in_flight"] = {"phase": "feed_publish"}
+            self._save_facebook_carousel_state(post_platform, carousel_state)
+            try:
+                result = api.post(
+                    f"/{account.platform_account_id}/feed",
+                    access_token=token,
+                    data={
+                        "message": caption,
+                        "attached_media": json.dumps(attachments),
+                    },
+                )
+            except Exception as exc:
+                code, subcode, fbtrace_id = self._facebook_carousel_error_diagnostics(exc)
+                logger.warning(
+                    "FACEBOOK_CAROUSEL_FEED target_id=%s stage=feed_publish_failed "
+                    "error_type=%s error_code=%s error_subcode=%s fbtrace_id=%s",
+                    getattr(post_platform, "id", None),
+                    type(exc).__name__,
+                    code,
+                    subcode,
+                    fbtrace_id,
+                )
+                if self._facebook_carousel_error_is_definitive(exc):
+                    carousel_state["in_flight"] = None
+                    self._save_facebook_carousel_state(post_platform, carousel_state)
+                    raise
+                raise self._ambiguous_facebook_carousel_error(
+                    "Facebook carousel publication outcome could not be confirmed; "
+                    "reconcile before retrying."
+                ) from exc
+
+            feed_post_id = (
+                result.get("post_id") or result.get("id")
+                if isinstance(result, dict)
+                else None
+            )
+            if not feed_post_id:
+                raise self._ambiguous_facebook_carousel_error(
+                    "Facebook did not return a carousel post ID; reconcile before retrying."
+                )
+            carousel_state["feed_post_id"] = str(feed_post_id)
+            carousel_state["in_flight"] = None
+            self._save_facebook_carousel_state(post_platform, carousel_state)
         else:
             raise PublishingValidationError("Facebook mixed-media publishing is not supported.")
         external_id = result.get("post_id") or result.get("id") or reel_video_id

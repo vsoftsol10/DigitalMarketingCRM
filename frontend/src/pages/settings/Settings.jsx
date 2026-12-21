@@ -189,6 +189,8 @@ export default function Settings() {
 
     profileUpdating,
     profileUpdateError,
+    profileUploadProgress,
+    profileUploadStage,
 
     passwordChanging,
     passwordError,
@@ -279,6 +281,8 @@ export default function Settings() {
           profile={profile}
           loading={profileUpdating}
           error={profileUpdateError}
+          uploadProgress={profileUploadProgress}
+          uploadStage={profileUploadStage}
           onSubmit={updateProfile}
         />
 

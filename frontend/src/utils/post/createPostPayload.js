@@ -1,5 +1,15 @@
 export function buildCreatePostPayload(data, accounts = []) {
   const media = Array.isArray(data.media) ? data.media : [];
+  const mediaAssetIds = media
+    .map((item) => item.uploadSessionId)
+    .filter(Boolean);
+  const r2UploadSessionIds = media
+    .map((item) => item.r2UploadSessionId)
+    .filter(Boolean);
+
+  if (mediaAssetIds.length && r2UploadSessionIds.length) {
+    throw new Error("Cloudinary and R2 media cannot be mixed in one post.");
+  }
 
   const socialAccountIds = Array.isArray(data.social_account_ids)
     ? data.social_account_ids.filter(Boolean)
@@ -54,11 +64,11 @@ export function buildCreatePostPayload(data, accounts = []) {
       file: item.file,
       media_type: String(item.type || "").toUpperCase(),
       upload_session_id: item.uploadSessionId || null,
+      r2_upload_session_id: item.r2UploadSessionId || null,
     })),
 
-    mediaAssetIds: media
-      .map((item) => item.uploadSessionId)
-      .filter(Boolean),
+    mediaAssetIds,
+    r2UploadSessionIds,
 
     // ==========================================================
     // CAPTION

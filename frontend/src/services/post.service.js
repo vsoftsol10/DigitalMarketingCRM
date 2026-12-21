@@ -37,6 +37,10 @@ class PostService {
       throw new Error("Create post payload is required.");
     }
 
+    if (payload.mediaAssetIds?.length && payload.r2UploadSessionIds?.length) {
+      throw new Error("Cloudinary and R2 media cannot be mixed in one post.");
+    }
+
     const formData = new FormData();
 
     payload.targets.forEach((target, index) => {
@@ -60,8 +64,15 @@ class PostService {
       formData.append("media_asset_ids", JSON.stringify(payload.mediaAssetIds));
     }
 
+    if (payload.r2UploadSessionIds?.length) {
+      formData.append(
+        "r2_upload_session_ids",
+        JSON.stringify(payload.r2UploadSessionIds),
+      );
+    }
+
     payload.media
-      .filter((media) => !media.upload_session_id)
+      .filter((media) => !media.upload_session_id && !media.r2_upload_session_id)
       .forEach((media, index) => {
         formData.append(`media[${index}]file`, media.file);
         formData.append(`media[${index}]media_type`, media.media_type);

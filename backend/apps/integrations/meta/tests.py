@@ -1,14 +1,20 @@
 import logging
 import json
+import ssl
 import uuid
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone as datetime_timezone
+from io import BytesIO
 from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import requests
+from botocore.response import StreamingBody
+from urllib3._collections import HTTPHeaderDict
+from urllib3.connection import body_to_chunks
+from urllib3.response import HTTPResponse
 from django.contrib.auth import get_user_model
 from django.conf import settings
 from django.core.cache import cache
@@ -65,6 +71,39 @@ ACCESS_TOKEN_CANARY = "ACCESS_TOKEN_CANARY_DO_NOT_LOG"
 PAGE_TOKEN_CANARY = "PAGE_TOKEN_CANARY_DO_NOT_LOG"
 APP_SECRET_CANARY = "APP_SECRET_CANARY_DO_NOT_LOG"
 OAUTH_CODE_CANARY = "OAUTH_CODE_CANARY_DO_NOT_LOG"
+
+
+class NonSeekableRawStream:
+    """Generate deterministic bytes while recording bounded reads."""
+
+    def __init__(self, size):
+        self.size = size
+        self.position = 0
+        self.read_sizes = []
+
+    def read(self, amount=-1):
+        self.read_sizes.append(amount)
+        if amount is None or amount < 0:
+            amount = self.size - self.position
+        count = min(amount, self.size - self.position)
+        result = bytes(
+            offset % 251
+            for offset in range(self.position, self.position + count)
+        )
+        self.position += count
+        return result
+
+    def tell(self):
+        return self.position
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return False
+
+    def close(self):
+        return None
 
 
 class MetaDiagnosticLoggingConfigurationTests(SimpleTestCase):
@@ -247,6 +286,221 @@ class MetaAPIClientRequestFailureTests(SimpleTestCase):
         self.assertNotIn("URL_TOKEN_CANARY", output)
         self.assertIsNone(raised.exception.__cause__)
         self.assertTrue(raised.exception.__suppress_context__)
+
+    @patch("apps.integrations.meta.client.requests.post")
+    def test_upload_ssl_certificate_failure_logs_only_safe_diagnostics(self, post):
+        post.side_effect = requests.exceptions.SSLError(
+            ssl.SSLCertVerificationError(
+                1,
+                "certificate verify failed: SECRET_CERTIFICATE_DETAIL",
+            )
+        )
+        client = MetaAPIClient()
+        upload_url = (
+            "https://upload.example/reel?access_token=URL_TOKEN_CANARY"
+            "&signature=SIGNED_QUERY_CANARY"
+        )
+
+        with self.assertLogs(
+            "apps.integrations.meta.client", level="WARNING"
+        ) as logs:
+            with self.assertRaises(MetaAPIError) as raised:
+                client.upload_reel_video(
+                    upload_url,
+                    access_token=PAGE_TOKEN_CANARY,
+                    video_file=b"video",
+                    file_size=5,
+                )
+
+        output = "\n".join(logs.output)
+        self.assertIn("exception_type=SSLError", output)
+        self.assertIn("reason=certificate_verification_failed", output)
+        self.assertIn("upload_host=upload.example", output)
+        self.assertIn("during_binary_transfer=true", output)
+        self.assertIn("file_size_bytes=5", output)
+        self.assertRegex(output, r"duration_ms=\d+")
+        for secret in (
+            PAGE_TOKEN_CANARY,
+            "URL_TOKEN_CANARY",
+            "SIGNED_QUERY_CANARY",
+            "SECRET_CERTIFICATE_DETAIL",
+            upload_url,
+        ):
+            self.assertNotIn(secret, output)
+        self.assertEqual(str(raised.exception), "Meta Reel video upload failed.")
+        self.assertIsNone(raised.exception.__cause__)
+        self.assertTrue(raised.exception.__suppress_context__)
+
+    @patch("apps.integrations.meta.client.requests.post")
+    def test_upload_generic_ssl_failure_is_classified_as_transport(self, post):
+        post.side_effect = requests.exceptions.SSLError(
+            "TLS handshake failed SECRET_SSL_DETAIL"
+        )
+        client = MetaAPIClient()
+
+        with self.assertLogs(
+            "apps.integrations.meta.client", level="WARNING"
+        ) as logs:
+            with self.assertRaises(MetaAPIError):
+                client.upload_reel_video(
+                    "https://upload.example/reel?signature=SIGNED_QUERY_CANARY",
+                    access_token=PAGE_TOKEN_CANARY,
+                    video_file=b"video",
+                    file_size=5,
+                )
+
+        output = "\n".join(logs.output)
+        self.assertIn("reason=ssl_transport_error", output)
+        self.assertIn("upload_host=upload.example", output)
+        self.assertNotIn("SECRET_SSL_DETAIL", output)
+        self.assertNotIn(PAGE_TOKEN_CANARY, output)
+        self.assertNotIn("SIGNED_QUERY_CANARY", output)
+
+    @patch("apps.integrations.meta.client.requests.post")
+    def test_upload_success_preserves_request_and_response_behavior(self, post):
+        response = SimpleNamespace(status_code=200)
+        post.return_value = response
+        client = MetaAPIClient()
+        expected = {"success": True}
+        video_file = object()
+        upload_url = "https://upload.example/reel?signature=SIGNED_QUERY_CANARY"
+
+        with patch.object(client, "_handle_response", return_value=expected):
+            result = client.upload_reel_video(
+                upload_url,
+                access_token=PAGE_TOKEN_CANARY,
+                video_file=video_file,
+                file_size=123,
+            )
+
+        self.assertIs(result, expected)
+        self.assertEqual(client.last_response_status_code, 200)
+        post.assert_called_once_with(
+            upload_url,
+            data=video_file,
+            headers={
+                "Authorization": f"OAuth {PAGE_TOKEN_CANARY}",
+                "offset": "0",
+                "file_size": "123",
+                "Content-Length": "123",
+                "Content-Type": "application/octet-stream",
+            },
+            timeout=client.timeout,
+        )
+
+    def test_nonseekable_stream_uses_content_length_without_chunked_transfer(self):
+        object_size = 2 * 1024 * 1024 + 17
+        raw_stream = NonSeekableRawStream(object_size)
+        video_stream = StreamingBody(raw_stream, object_size)
+        session = requests.Session()
+
+        class CapturingConnectionPool:
+            def __init__(self):
+                self.prepared_headers = None
+                self.body_type = None
+                self.body_prefix = b""
+                self.body_bytes_read = 0
+                self.read_chunk_sizes = []
+                self.chunked = None
+
+            def urlopen(
+                self,
+                method,
+                url,
+                body,
+                headers,
+                chunked,
+                **kwargs,
+            ):
+                self.prepared_headers = dict(headers)
+                self.body_type = type(body)
+                self.chunked = chunked
+
+                body_chunks = body_to_chunks(
+                    body,
+                    method,
+                    blocksize=64 * 1024,
+                ).chunks
+                for chunk in body_chunks or ():
+                    if not self.body_prefix:
+                        self.body_prefix = chunk
+                    self.body_bytes_read += len(chunk)
+                    self.read_chunk_sizes.append(len(chunk))
+
+                return HTTPResponse(
+                    body=BytesIO(b'{"success": true}'),
+                    headers=HTTPHeaderDict(
+                        {"Content-Type": "application/json"}
+                    ),
+                    status=200,
+                    preload_content=False,
+                    reason="OK",
+                )
+
+        adapter = requests.adapters.HTTPAdapter()
+        connection_pool = CapturingConnectionPool()
+        session.mount("https://", adapter)
+
+        def post_through_mock_adapter(url, *, data, headers, timeout):
+            return session.post(
+                url,
+                data=data,
+                headers=headers,
+                timeout=timeout,
+            )
+
+        client = MetaAPIClient()
+        try:
+            with (
+                patch.object(
+                    adapter,
+                    "get_connection_with_tls_context",
+                    return_value=connection_pool,
+                ),
+                patch.object(adapter, "cert_verify", return_value=None),
+            ):
+                with patch(
+                    "apps.integrations.meta.client.requests.post",
+                    side_effect=post_through_mock_adapter,
+                ):
+                    result = client.upload_reel_video(
+                        "https://upload.example/reel",
+                        access_token=PAGE_TOKEN_CANARY,
+                        video_file=video_stream,
+                        file_size=object_size,
+                    )
+        finally:
+            video_stream.close()
+            session.close()
+
+        self.assertEqual(result, {"success": True})
+        self.assertEqual(
+            connection_pool.prepared_headers["Content-Length"],
+            str(raw_stream.size),
+        )
+        self.assertNotIn("Transfer-Encoding", connection_pool.prepared_headers)
+        self.assertEqual(
+            connection_pool.prepared_headers["Content-Type"],
+            "application/octet-stream",
+        )
+        self.assertEqual(connection_pool.prepared_headers["offset"], "0")
+        self.assertEqual(
+            connection_pool.prepared_headers["file_size"],
+            str(object_size),
+        )
+        self.assertEqual(
+            connection_pool.prepared_headers["Authorization"],
+            f"OAuth {PAGE_TOKEN_CANARY}",
+        )
+        self.assertNotIn(connection_pool.body_type, (bytes, bytearray))
+        self.assertFalse(connection_pool.chunked)
+        self.assertEqual(
+            connection_pool.body_prefix,
+            bytes(index % 251 for index in range(64 * 1024)),
+        )
+        self.assertEqual(connection_pool.body_bytes_read, object_size)
+        self.assertLessEqual(max(connection_pool.read_chunk_sizes), 64 * 1024)
+        self.assertTrue(all(0 < amount <= 64 * 1024 for amount in raw_stream.read_sizes))
 
 
 class MetaPagesResponseDiagnosticsTests(SimpleTestCase):

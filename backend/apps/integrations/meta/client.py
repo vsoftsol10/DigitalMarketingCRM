@@ -1,8 +1,12 @@
 import logging
 import json
+import re
+import secrets
+import ssl
 import time
 from datetime import datetime, timezone as datetime_timezone
 from typing import Any, Dict, Optional, Tuple, Union
+from urllib.parse import urlsplit
 
 import requests
 from django.conf import settings
@@ -28,6 +32,125 @@ logger = logging.getLogger(__name__)
 META_PAGE_DISCOVERY_MAX_PAGES = 100
 
 
+class _SizedStreamingBody:
+    """Expose a bounded stream and known length to Requests without buffering."""
+
+    _MAX_READ_SIZE = 64 * 1024
+
+    def __init__(self, stream, size):
+        self._stream = stream
+        self._size = size
+        self._position = 0
+
+    def __len__(self):
+        return self._size
+
+    def tell(self):
+        return self._position
+
+    def read(self, amount=-1):
+        remaining = self._size - self._position
+        if remaining <= 0:
+            return b""
+        if amount is None or amount < 0:
+            amount = self._MAX_READ_SIZE
+        if amount == 0:
+            return b""
+
+        chunk = self._stream.read(min(amount, remaining))
+        self._position += len(chunk)
+        return chunk
+
+
+class _StreamingMultipartBody:
+    """Stream multipart fields and one known-length file without buffering."""
+
+    _MAX_READ_SIZE = 64 * 1024
+
+    def __init__(self, *, boundary, fields, fileobj, file_size):
+        boundary_bytes = boundary.encode("ascii")
+        segments = []
+        for name, value in fields:
+            segments.extend(
+                (
+                    b"--" + boundary_bytes + b"\r\n",
+                    (
+                        b'Content-Disposition: form-data; name="'
+                        + name.encode("ascii")
+                        + b'"\r\n\r\n'
+                    ),
+                    str(value).encode("utf-8"),
+                    b"\r\n",
+                )
+            )
+        segments.extend(
+            (
+                b"--" + boundary_bytes + b"\r\n",
+                b'Content-Disposition: form-data; name="source"; '
+                b'filename="facebook-optimized.jpg"\r\n',
+                b"Content-Type: image/jpeg\r\n\r\n",
+                ("file", fileobj, file_size),
+                b"\r\n--" + boundary_bytes + b"--\r\n",
+            )
+        )
+        self._segments = segments
+        self._segment_index = 0
+        self._segment_offset = 0
+        self._file_bytes_read = 0
+        self._file_size = file_size
+        self._size = sum(
+            segment[2] if isinstance(segment, tuple) else len(segment)
+            for segment in segments
+        )
+        self._position = 0
+
+    def __len__(self):
+        return self._size
+
+    def tell(self):
+        return self._position
+
+    def read(self, amount=-1):
+        if amount is None or amount < 0:
+            amount = self._MAX_READ_SIZE
+        if amount == 0 or self._position >= self._size:
+            return b""
+
+        remaining = min(amount, self._MAX_READ_SIZE)
+        output = bytearray()
+        while remaining and self._segment_index < len(self._segments):
+            segment = self._segments[self._segment_index]
+            if isinstance(segment, tuple):
+                _, fileobj, file_size = segment
+                file_remaining = file_size - self._file_bytes_read
+                if file_remaining <= 0:
+                    self._segment_index += 1
+                    self._segment_offset = 0
+                    continue
+                chunk = fileobj.read(min(remaining, file_remaining))
+                if not chunk:
+                    raise OSError("Multipart image stream ended before its declared size.")
+                output.extend(chunk)
+                self._file_bytes_read += len(chunk)
+                consumed = len(chunk)
+            else:
+                segment_remaining = len(segment) - self._segment_offset
+                if segment_remaining <= 0:
+                    self._segment_index += 1
+                    self._segment_offset = 0
+                    continue
+                consumed = min(remaining, segment_remaining)
+                output.extend(
+                    segment[
+                        self._segment_offset : self._segment_offset + consumed
+                    ]
+                )
+                self._segment_offset += consumed
+            remaining -= consumed
+            self._position += consumed
+        return bytes(output)
+
+
 class MetaAPIClient:
     """
     Small, provider-specific HTTP client for Meta Graph API.
@@ -50,6 +173,66 @@ class MetaAPIClient:
         "Exception",
     }
 
+    @staticmethod
+    def _safe_upload_hostname(upload_url):
+        """Return only a validated hostname, never URL credentials or query."""
+        try:
+            hostname = (urlsplit(upload_url).hostname or "").lower().rstrip(".")
+        except (TypeError, ValueError):
+            return "unknown"
+        if (
+            not hostname
+            or len(hostname) > 253
+            or any(
+                character not in "abcdefghijklmnopqrstuvwxyz0123456789.-:"
+                for character in hostname
+            )
+        ):
+            return "unknown"
+        return hostname
+
+    @staticmethod
+    def _safe_ssl_failure_reason(error):
+        """Classify SSL errors without logging their potentially sensitive text."""
+        pending = [error]
+        visited = set()
+        while pending:
+            current = pending.pop()
+            if not isinstance(current, BaseException) or id(current) in visited:
+                continue
+            visited.add(id(current))
+
+            if isinstance(current, ssl.SSLCertVerificationError):
+                return "certificate_verification_failed"
+            if getattr(current, "verify_code", None) is not None:
+                return "certificate_verification_failed"
+
+            reason = getattr(current, "reason", None)
+            if isinstance(reason, str) and reason.upper() == "CERTIFICATE_VERIFY_FAILED":
+                return "certificate_verification_failed"
+            try:
+                message = str(current)
+            except Exception:
+                message = ""
+            if re.search(
+                r"CERTIFICATE_VERIFY_FAILED|certificate verify failed",
+                message,
+                re.IGNORECASE,
+            ):
+                return "certificate_verification_failed"
+
+            for nested in (
+                getattr(current, "reason", None),
+                getattr(current, "original_error", None),
+                current.__cause__,
+                current.__context__,
+                *current.args,
+            ):
+                if isinstance(nested, BaseException):
+                    pending.append(nested)
+
+        return "ssl_transport_error"
+
     def __init__(self):
         self.base_url = META_GRAPH_BASE_URL
 
@@ -57,6 +240,10 @@ class MetaAPIClient:
             settings,
             "META_HTTP_TIMEOUT_SECONDS",
             META_HTTP_TIMEOUT_SECONDS,
+        )
+        self.facebook_image_upload_timeout = (
+            settings.FACEBOOK_IMAGE_UPLOAD_CONNECT_TIMEOUT_SECONDS,
+            settings.FACEBOOK_IMAGE_UPLOAD_READ_TIMEOUT_SECONDS,
         )
         self.last_response_status_code = None
 
@@ -266,6 +453,85 @@ class MetaAPIClient:
 
         return self._handle_response(response)
 
+    def upload_page_photo(
+        self,
+        page_id: str,
+        *,
+        access_token: str,
+        caption: Optional[str] = None,
+        image_file,
+        file_size: int,
+        published: Optional[bool] = None,
+    ) -> dict:
+        """Stream a JPEG to the Page Photos multipart endpoint."""
+        if not page_id:
+            raise MetaAPIError("Facebook Page ID is required for photo upload.")
+        if not access_token:
+            raise MetaAPIError("Meta access token is required.")
+        if (
+            not isinstance(file_size, int)
+            or isinstance(file_size, bool)
+            or file_size < 1
+        ):
+            raise MetaAPIError("A verified Facebook image size is required.")
+        if not callable(getattr(image_file, "read", None)):
+            raise MetaAPIError("A readable JPEG file is required for Facebook upload.")
+
+        try:
+            image_file.seek(0)
+            image_file.seek(0, 2)
+            actual_size = image_file.tell()
+            image_file.seek(0)
+        except (AttributeError, OSError, ValueError) as exc:
+            raise MetaAPIError(
+                "A seekable JPEG file is required for Facebook upload."
+            ) from exc
+        if actual_size != file_size:
+            raise MetaAPIError(
+                "The JPEG size does not match its verified metadata."
+            )
+
+        boundary = f"dmcrm-{secrets.token_hex(24)}"
+        fields = []
+        if caption is not None:
+            fields.append(("caption", caption))
+        if published is not None:
+            fields.append(("published", "true" if published else "false"))
+        fields.append(("access_token", access_token))
+        body = _StreamingMultipartBody(
+            boundary=boundary,
+            fields=fields,
+            fileobj=image_file,
+            file_size=file_size,
+        )
+        url = self._build_url(f"/{page_id}/photos")
+        self.last_response_status_code = None
+        try:
+            response = requests.post(
+                url,
+                data=body,
+                headers={
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                    "Content-Length": str(len(body)),
+                },
+                timeout=self.facebook_image_upload_timeout,
+            )
+            self.last_response_status_code = response.status_code
+        except requests.Timeout as exc:
+            logger.warning(
+                "Facebook Page photo upload timed out. exception_type=%s",
+                type(exc).__name__,
+            )
+            raise MetaAPIError("Facebook Page photo upload failed.") from None
+        except requests.RequestException as exc:
+            logger.warning(
+                "Facebook Page photo upload transport error. exception_type=%s",
+                type(exc).__name__,
+            )
+            raise MetaAPIError("Facebook Page photo upload failed.") from None
+
+        return self._handle_response(response)
+
     def upload_reel_video(
         self,
         upload_url: str,
@@ -281,10 +547,19 @@ class MetaAPIClient:
             raise MetaAPIError("Meta access token is required.")
 
         self.last_response_status_code = None
+        request_started = time.monotonic()
+        request_body = video_file
+        if (
+            callable(getattr(video_file, "read", None))
+            and isinstance(file_size, int)
+            and not isinstance(file_size, bool)
+            and file_size > 0
+        ):
+            request_body = _SizedStreamingBody(video_file, file_size)
         try:
             response = requests.post(
                 upload_url,
-                data=video_file,
+                data=request_body,
                 headers={
                     "Authorization": f"OAuth {access_token}",
                     "offset": "0",
@@ -295,6 +570,23 @@ class MetaAPIClient:
                 timeout=self.timeout,
             )
             self.last_response_status_code = response.status_code
+        except requests.exceptions.SSLError as exc:
+            safe_file_size = (
+                file_size
+                if isinstance(file_size, int) and not isinstance(file_size, bool)
+                else "unknown"
+            )
+            logger.warning(
+                "Meta Reel binary upload SSL failure exception_type=%s reason=%s "
+                "upload_host=%s during_binary_transfer=true file_size_bytes=%s "
+                "duration_ms=%d",
+                type(exc).__name__,
+                self._safe_ssl_failure_reason(exc),
+                self._safe_upload_hostname(upload_url),
+                safe_file_size,
+                int((time.monotonic() - request_started) * 1000),
+            )
+            raise MetaAPIError("Meta Reel video upload failed.") from None
         except requests.Timeout as exc:
             logger.warning(
                 "Meta video upload timed out. exception_type=%s",

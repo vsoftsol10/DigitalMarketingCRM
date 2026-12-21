@@ -22,6 +22,7 @@ from django.http import HttpResponse
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("health/", lambda request: HttpResponse("ok")),
+    path("api/media/", include("apps.common.media_urls")),
     path("api/auth/", include("apps.accounts.urls")),
     path("api/organizations/", include("apps.organizations.urls")),
     path("api/plans/", include("apps.plans.urls")),

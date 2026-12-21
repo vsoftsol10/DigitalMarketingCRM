@@ -7,6 +7,7 @@ import {
   Grid,
   IconButton,
   InputAdornment,
+  LinearProgress,
   Stack,
   TextField,
   Typography,
@@ -42,6 +43,8 @@ export default function ProfileForm({
   profile,
   loading = false,
   error = null,
+  uploadProgress = 0,
+  uploadStage = "",
   onSubmit,
 }) {
   const {
@@ -425,6 +428,26 @@ export default function ProfileForm({
           />
         </Box>
       </Stack>
+
+      {selectedImage && uploadStage && (
+        <Box sx={{ mt: 1.5 }} aria-live="polite">
+          <Typography variant="body2" sx={{ mb: 0.75, color: "#526581" }}>
+            {uploadStage === "UPLOADING" && `Uploading profile image — ${uploadProgress}%`}
+            {uploadStage === "VERIFYING" && "Verifying profile image..."}
+            {uploadStage === "SAVING" && "Saving profile..."}
+            {uploadStage === "FAILED" && "Upload paused. Save changes to retry safely."}
+          </Typography>
+          {uploadStage === "UPLOADING" ? (
+            <LinearProgress
+              variant="determinate"
+              value={uploadProgress}
+              aria-label="Profile image upload progress"
+            />
+          ) : ["VERIFYING", "SAVING"].includes(uploadStage) ? (
+            <LinearProgress aria-label="Profile image verification progress" />
+          ) : null}
+        </Box>
+      )}
 
       {/* =====================================
           DIVIDER

@@ -16,52 +16,17 @@ const settingsApi = {
   // ==========================================
 
   async updateProfile(data) {
-    const formData = new FormData();
-
-    // ------------------------------------------
-    // Text fields
-    // ------------------------------------------
-
-    if (data.first_name !== undefined) {
-      formData.append(
-        "first_name",
-        data.first_name,
-      );
-    }
-
-    if (data.last_name !== undefined) {
-      formData.append(
-        "last_name",
-        data.last_name,
-      );
-    }
-
-    if (data.phone !== undefined) {
-      formData.append(
-        "phone",
-        data.phone,
-      );
-    }
-
-    // ------------------------------------------
-    // Profile image
-    // ------------------------------------------
-
     if (data.profile_image instanceof File) {
-      formData.append(
-        "profile_image",
-        data.profile_image,
-        data.profile_image.name,
-      );
+      throw new Error("Profile image files must be uploaded directly to R2.");
     }
 
-    // ------------------------------------------
-    // PATCH request
-    // ------------------------------------------
+    const payload = Object.fromEntries(
+      Object.entries(data).filter(([, value]) => value !== undefined),
+    );
 
     const response = await api.patch(
       "/auth/me/",
-      formData,
+      payload,
     );
 
     return response.data;

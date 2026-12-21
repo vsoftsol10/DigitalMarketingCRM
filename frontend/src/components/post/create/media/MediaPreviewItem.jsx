@@ -159,7 +159,9 @@ export default function MediaPreviewItem({
               : media.status === "UPLOADING"
                 ? `Uploading ${progress}%`
                 : media.status === "PROCESSING"
-                  ? "Processing"
+                  ? media.uploadStage === "VERIFYING_VIDEO"
+                    ? "Verifying video..."
+                    : "Verifying upload..."
                   : media.status === "LOCAL" && !organizationId
                     ? "Select an organization to upload"
                   : "Preparing upload"}
@@ -171,7 +173,13 @@ export default function MediaPreviewItem({
               sx={{ height: 3, borderRadius: 2, "& .MuiLinearProgress-bar": { background: "linear-gradient(90deg,#8B4BF5,#3977F6)" } }}
             />
           )}
-          {media.status === "FAILED" && (
+          {media.status === "PROCESSING" && (
+            <LinearProgress
+              variant="indeterminate"
+              sx={{ height: 3, borderRadius: 2, "& .MuiLinearProgress-bar": { background: "linear-gradient(90deg,#8B4BF5,#3977F6)" } }}
+            />
+          )}
+          {media.status === "FAILED" && media.uploadRetryable !== false && (
             <Button
               size="small"
               onClick={() => onRetry?.(media.id)}
@@ -184,7 +192,7 @@ export default function MediaPreviewItem({
                 textTransform: "none",
               }}
             >
-              Retry upload
+              {media.uploadRetryAction === "VERIFY" ? "Retry verification" : "Retry upload"}
             </Button>
           )}
         </Box>

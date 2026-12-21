@@ -26,7 +26,7 @@ from rest_framework.views import APIView
 from cloudinary.exceptions import BadRequest as CloudinaryBadRequest
 
 from apps.common.exceptions import BadRequestException, ResourceNotFoundException
-from apps.common.responses import success_response
+from apps.common.responses import error_response, success_response
 from apps.common.throttles import RedisRateThrottle
 from apps.organizations.models import Organization
 from apps.organizations.selectors import get_organization_by_id
@@ -204,6 +204,15 @@ def _media_upload_response(session):
     }
 
 
+def _reject_media_upload_session(session, message, *, status=MediaUploadStatus.FAILED):
+    # Return the response from inside the atomic block so the terminal state
+    # commits along with the validation result.
+    session.status = status
+    session.error_message = message
+    session.save(update_fields=["status", "error_message", "updated_at"])
+    return error_response(message=message, errors={"detail": message})
+
+
 class OrganizationMediaUploadSessionAPIView(APIView):
     """Create, inspect, and finalize a direct signed Cloudinary upload."""
 
@@ -288,10 +297,10 @@ class OrganizationMediaUploadSessionAPIView(APIView):
             }:
                 raise BadRequestException("The media upload session is no longer active.")
             if session.expires_at <= timezone.now():
-                session.status = MediaUploadStatus.EXPIRED
-                session.error_message = "The media upload session has expired."
-                session.save(update_fields=["status", "error_message", "updated_at"])
-                raise BadRequestException(session.error_message)
+                return _reject_media_upload_session(
+                    session, "The media upload session has expired.",
+                    status=MediaUploadStatus.EXPIRED,
+                )
 
             data = serializer.validated_data
             expected_resource_type = session.cloudinary_resource_type
@@ -324,10 +333,9 @@ class OrganizationMediaUploadSessionAPIView(APIView):
                     type(exc).__name__,
                     _safe_cloudinary_error_message(exc),
                 )
-                session.status = MediaUploadStatus.FAILED
-                session.error_message = "Cloudinary could not verify the uploaded asset."
-                session.save(update_fields=["status", "error_message", "updated_at"])
-                raise BadRequestException(session.error_message) from exc
+                return _reject_media_upload_session(
+                    session, "Cloudinary could not verify the uploaded asset.",
+                )
 
             if (
                 resource.get("public_id") != expected_public_id
@@ -336,17 +344,15 @@ class OrganizationMediaUploadSessionAPIView(APIView):
                 or not resource.get("asset_id")
                 or resource.get("version") is None
             ):
-                session.status = MediaUploadStatus.FAILED
-                session.error_message = "Cloudinary returned an invalid media asset."
-                session.save(update_fields=["status", "error_message", "updated_at"])
-                raise BadRequestException(session.error_message)
+                return _reject_media_upload_session(
+                    session, "Cloudinary returned an invalid media asset.",
+                )
 
             submitted_asset_id = data.get("asset_id")
             if submitted_asset_id and submitted_asset_id != resource.get("asset_id"):
-                session.status = MediaUploadStatus.FAILED
-                session.error_message = "Cloudinary returned an invalid media asset."
-                session.save(update_fields=["status", "error_message", "updated_at"])
-                raise BadRequestException(session.error_message)
+                return _reject_media_upload_session(
+                    session, "Cloudinary returned an invalid media asset.",
+                )
 
             actual_bytes = int(resource.get("bytes") or 0)
             max_bytes = (
@@ -355,15 +361,13 @@ class OrganizationMediaUploadSessionAPIView(APIView):
                 else settings.MEDIA_UPLOAD_MAX_VIDEO_BYTES
             )
             if actual_bytes > max_bytes:
-                session.status = MediaUploadStatus.FAILED
-                session.error_message = "The uploaded asset exceeds the current media upload limit."
-                session.save(update_fields=["status", "error_message", "updated_at"])
-                raise BadRequestException(session.error_message)
+                return _reject_media_upload_session(
+                    session, "The uploaded asset exceeds the current media upload limit.",
+                )
             if actual_bytes != session.expected_size:
-                session.status = MediaUploadStatus.FAILED
-                session.error_message = "The uploaded asset size does not match the selected file."
-                session.save(update_fields=["status", "error_message", "updated_at"])
-                raise BadRequestException(session.error_message)
+                return _reject_media_upload_session(
+                    session, "The uploaded asset size does not match the selected file.",
+                )
 
             metadata = {
                 key: resource.get(key)
@@ -387,10 +391,9 @@ class OrganizationMediaUploadSessionAPIView(APIView):
             if session.media_type == PostMediaType.VIDEO:
                 allowed_formats = {"mp4", "mov"}
             if actual_format not in allowed_formats:
-                session.status = MediaUploadStatus.FAILED
-                session.error_message = "The uploaded media format is not supported."
-                session.save(update_fields=["status", "error_message", "updated_at"])
-                raise BadRequestException(session.error_message)
+                return _reject_media_upload_session(
+                    session, "The uploaded media format is not supported.",
+                )
             if session.media_type == PostMediaType.VIDEO and not all(
                 metadata.get(key) is not None
                 for key in ("width", "height", "duration")
@@ -416,10 +419,9 @@ class OrganizationMediaUploadSessionAPIView(APIView):
                     bool(resource.get("asset_id")),
                     resource.get("version"),
                 )
-                session.status = MediaUploadStatus.FAILED
-                session.error_message = "Cloudinary could not inspect the video metadata."
-                session.save(update_fields=["status", "error_message", "updated_at"])
-                raise BadRequestException(session.error_message)
+                return _reject_media_upload_session(
+                    session, "Cloudinary could not inspect the video metadata.",
+                )
             session.status = MediaUploadStatus.READY
             session.bytes_uploaded = actual_bytes
             session.cloudinary_asset_id = resource.get("asset_id", "")

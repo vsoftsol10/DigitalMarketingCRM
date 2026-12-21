@@ -3,6 +3,8 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from PIL import Image
+
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -10,6 +12,7 @@ from rest_framework.response import Response
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
 from apps.common.throttles import RedisRateThrottle
+from apps.common.media_upload_serializers import R2UploadSessionCreateSerializer
 
 from apps.accounts.models import User
 from apps.organizations.models import Organization
@@ -28,12 +31,14 @@ from .publishing.meta import MetaPublisher
 from .tasks import cleanup_expired_media_upload_sessions_task
 from .services import (
     MediaUploadValidationError,
+    _validate_instagram_image_metadata,
     create_post,
     validate_multipart_media_for_targets,
     validate_media_assets_for_targets,
 )
 from .storage import PostMediaCloudinaryStorage
 from .views import (
+    _reject_media_upload_session,
     OrganizationMediaUploadSessionAPIView,
     OrganizationPostPublishNowAPIView,
     OrganizationPostTargetPublishNowAPIView,
@@ -41,21 +46,38 @@ from .views import (
 )
 
 
+class MediaUploadValidationUnitTests(SimpleTestCase):
+    def test_ratio_error_reports_precise_measured_ratio(self):
+        with self.assertRaisesRegex(MediaUploadValidationError, r"683x228.*2\.9956"):
+            _validate_instagram_image_metadata(
+                metadata={"width": 683, "height": 228, "format": "jpeg"},
+                filename="wide.jpg", media_index=0,
+            )
+
+    def test_rejection_returns_error_and_persists_failed_state(self):
+        session = SimpleNamespace(save=Mock())
+        response = _reject_media_upload_session(session, "Size mismatch.")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(session.status, MediaUploadStatus.FAILED)
+        self.assertEqual(session.error_message, "Size mismatch.")
+        session.save.assert_called_once_with(update_fields=["status", "error_message", "updated_at"])
+
+
 @override_settings(
-    MEDIA_UPLOAD_MAX_IMAGE_BYTES=10_000_000,
-    MEDIA_UPLOAD_MAX_VIDEO_BYTES=100_000_000,
+    MEDIA_UPLOAD_MAX_IMAGE_BYTES=100_000_000,
+    MEDIA_UPLOAD_MAX_VIDEO_BYTES=1_073_741_824,
 )
 class UploadSizeLimitSerializerTests(SimpleTestCase):
     def test_upload_session_serializer_accepts_exact_limits(self):
         image = MediaUploadSessionCreateSerializer(data={
             "filename": "image.png",
             "content_type": "image/png",
-            "size": 10_000_000,
+            "size": 100_000_000,
         })
         video = MediaUploadSessionCreateSerializer(data={
             "filename": "video.mp4",
             "content_type": "video/mp4",
-            "size": 100_000_000,
+            "size": 1_073_741_824,
         })
 
         self.assertTrue(image.is_valid(), image.errors)
@@ -63,8 +85,8 @@ class UploadSizeLimitSerializerTests(SimpleTestCase):
 
     def test_upload_session_serializer_rejects_one_byte_over_limits(self):
         for content_type, filename, size in (
-            ("image/png", "image.png", 10_000_001),
-            ("video/mp4", "video.mp4", 100_000_001),
+            ("image/png", "image.png", 100_000_001),
+            ("video/mp4", "video.mp4", 1_073_741_825),
         ):
             with self.subTest(content_type=content_type):
                 serializer = MediaUploadSessionCreateSerializer(data={
@@ -74,6 +96,27 @@ class UploadSizeLimitSerializerTests(SimpleTestCase):
                 })
                 self.assertFalse(serializer.is_valid())
                 self.assertIn("size", serializer.errors)
+
+    def test_r2_upload_session_serializer_uses_updated_byte_limits(self):
+        accepted = (
+            {"filename": "image.jpg", "content_type": "image/jpeg", "file_size": 100_000_000},
+            {"filename": "video.mp4", "content_type": "video/mp4", "file_size": 1_073_741_824},
+        )
+        rejected = (
+            {"filename": "image.jpg", "content_type": "image/jpeg", "file_size": 100_000_001},
+            {"filename": "video.mp4", "content_type": "video/mp4", "file_size": 1_073_741_825},
+        )
+
+        for payload in accepted:
+            with self.subTest(payload=payload):
+                serializer = R2UploadSessionCreateSerializer(data=payload)
+                self.assertTrue(serializer.is_valid(), serializer.errors)
+
+        for payload in rejected:
+            with self.subTest(payload=payload):
+                serializer = R2UploadSessionCreateSerializer(data=payload)
+                self.assertFalse(serializer.is_valid())
+                self.assertIn("file_size", serializer.errors)
 
 
     def test_legacy_multipart_serializers_use_exact_byte_limits(self):
@@ -86,14 +129,14 @@ class UploadSizeLimitSerializerTests(SimpleTestCase):
             image_bytes.getvalue(),
             content_type="image/png",
         )
-        image_file.size = 10_000_000
+        image_file.size = 100_000_000
 
         video_file = SimpleUploadedFile(
             "video.mp4",
-            b"video",
+            b"\x00\x00\x00\x14ftypisom" + b"\x00" * 8,
             content_type="video/mp4",
         )
-        video_file.size = 100_000_000
+        video_file.size = 1_073_741_824
 
         serializer = PostMediaInputSerializer()
         serializer.validate_image(image_file)
@@ -105,13 +148,13 @@ class UploadSizeLimitSerializerTests(SimpleTestCase):
             b"not-read-because-size-is-over-limit",
             content_type="image/png",
         )
-        image_file.size = 10_000_001
+        image_file.size = 100_000_001
         video_file = SimpleUploadedFile(
             "video.mp4",
             b"video",
             content_type="video/mp4",
         )
-        video_file.size = 100_000_001
+        video_file.size = 1_073_741_825
 
         serializer = PostMediaInputSerializer()
         with self.assertRaises(ValidationError):
@@ -378,6 +421,18 @@ class PublishingRateLimitTests(SimpleTestCase):
 
 
 class UploadPolicyEndpointTests(SimpleTestCase):
+    def test_policy_endpoint_returns_configured_media_size_limits(self):
+        client = APIClient()
+        client.force_authenticate(user=SimpleNamespace(is_authenticated=True))
+
+        response = client.get("/api/posts/media-upload-policy/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"], {
+            "image_max_size_bytes": 100_000_000,
+            "video_max_size_bytes": 1_073_741_824,
+        })
+
     @override_settings(
         MEDIA_UPLOAD_MAX_IMAGE_BYTES=12_345_678,
         MEDIA_UPLOAD_MAX_VIDEO_BYTES=98_765_432,
@@ -507,15 +562,15 @@ class FacebookStoryPublisherTests(SimpleTestCase):
     @patch.object(MetaPublisher, "_media")
     def test_video_story_upload_uses_underlying_stream(self, media, client_class, get_token):
         underlying_stream = Mock()
-        file_proxy = SimpleNamespace(
+        media_access = SimpleNamespace(
             url="https://media.example/video.mp4",
-            file=underlying_stream,
-            open=Mock(),
+            size=14,
+            open=Mock(return_value=underlying_stream),
             close=Mock(),
         )
         story_media = SimpleNamespace(
             media_type="VIDEO",
-            file=file_proxy,
+            media_access=media_access,
             file_size=14,
             duration=5,
         )
@@ -544,8 +599,8 @@ class FacebookStoryPublisherTests(SimpleTestCase):
         upload_call = client_class.return_value.upload_reel_video.call_args
         self.assertIs(upload_call.kwargs["video_file"], underlying_stream)
         self.assertEqual(upload_call.kwargs["file_size"], 14)
-        file_proxy.open.assert_called_once_with("rb")
-        file_proxy.close.assert_called_once_with()
+        media_access.open.assert_called_once_with("rb")
+        media_access.close.assert_called_once_with()
 
 
 class DirectMediaUploadTests(TestCase):
@@ -571,8 +626,8 @@ class DirectMediaUploadTests(TestCase):
         self.client.force_authenticate(user=self.user)
 
     @override_settings(
-        MEDIA_UPLOAD_MAX_IMAGE_BYTES=10_000_000,
-        MEDIA_UPLOAD_MAX_VIDEO_BYTES=100_000_000,
+        MEDIA_UPLOAD_MAX_IMAGE_BYTES=100_000_000,
+        MEDIA_UPLOAD_MAX_VIDEO_BYTES=1_073_741_824,
     )
     @patch("apps.posts.views._media_upload_response")
     def test_oversized_upload_session_is_rejected_before_signing(
@@ -580,8 +635,8 @@ class DirectMediaUploadTests(TestCase):
         upload_response,
     ):
         for content_type, filename, size in (
-            ("image/png", "image.png", 10_000_001),
-            ("video/mp4", "video.mp4", 100_000_001),
+            ("image/png", "image.png", 100_000_001),
+            ("video/mp4", "video.mp4", 1_073_741_825),
         ):
             with self.subTest(content_type=content_type):
                 response = self.client.post(
@@ -595,7 +650,7 @@ class DirectMediaUploadTests(TestCase):
             MediaUploadSession.objects.filter(organization=self.organization).exists()
         )
 
-    @override_settings(MEDIA_UPLOAD_MAX_VIDEO_BYTES=100_000_000)
+    @override_settings(MEDIA_UPLOAD_MAX_VIDEO_BYTES=1_073_741_824)
     @patch("apps.posts.views.cloudinary_api.resource")
     def test_finalize_rejects_asset_above_current_size_cap(self, resource):
         session = MediaUploadSession.objects.create(
@@ -604,7 +659,7 @@ class DirectMediaUploadTests(TestCase):
             original_filename="legacy-large.mp4",
             content_type="video/mp4",
             media_type=PostMediaType.VIDEO,
-            expected_size=100_000_001,
+            expected_size=1_073_741_825,
             cloudinary_public_id="post-media/org/legacy-large",
             cloudinary_resource_type="video",
             expires_at=timezone.now() + timedelta(hours=1),
@@ -615,7 +670,7 @@ class DirectMediaUploadTests(TestCase):
             "asset_id": "asset-large",
             "secure_url": "https://res.cloudinary.com/example/video/upload/large.mp4",
             "version": 1,
-            "bytes": 100_000_001,
+            "bytes": 1_073_741_825,
             "format": "mp4",
             "width": 1080,
             "height": 1920,
@@ -637,7 +692,7 @@ class DirectMediaUploadTests(TestCase):
         self.assertEqual(session.status, MediaUploadStatus.FAILED)
         self.assertIn("current media upload limit", session.error_message)
 
-    @override_settings(MEDIA_UPLOAD_MAX_VIDEO_BYTES=100_000_000)
+    @override_settings(MEDIA_UPLOAD_MAX_VIDEO_BYTES=1_073_741_824)
     @patch("apps.posts.views.cloudinary_api.resource")
     def test_finalize_rejects_declared_and_actual_size_mismatch(self, resource):
         session = MediaUploadSession.objects.create(
@@ -723,11 +778,11 @@ class DirectMediaUploadTests(TestCase):
         upload_response,
         resource,
     ):
-        upload_response.return_value = {
-            "session_id": "placeholder",
-            "media_asset_id": "placeholder",
+        upload_response.side_effect = lambda session: {
+            "session_id": str(session.id),
+            "media_asset_id": str(session.id),
         }
-        self.client.post(
+        created = self.client.post(
             "/api/posts/organizations/ORG-DIRECT-MEDIA/media-upload-sessions/",
             {
                 "filename": "video.mp4",
@@ -736,11 +791,10 @@ class DirectMediaUploadTests(TestCase):
             },
             format="json",
         )
-        session = MediaUploadSession.objects.latest("created_at")
-        upload_response.return_value = {
-            "session_id": str(session.id),
-            "media_asset_id": str(session.id),
-        }
+        self.assertEqual(created.status_code, 201, created.data)
+        session = MediaUploadSession.objects.get(
+            id=created.data["data"]["session_id"], organization=self.organization,
+        )
         resource.return_value = {
             "public_id": session.cloudinary_public_id,
             "resource_type": "video",
@@ -748,6 +802,7 @@ class DirectMediaUploadTests(TestCase):
             "secure_url": "https://res.cloudinary.com/example/video/upload/video.mp4",
             "version": 7,
             "bytes": 1024,
+            "format": "mp4",
             "width": 1080,
             "height": 1920,
             "duration": 10,
@@ -765,7 +820,7 @@ class DirectMediaUploadTests(TestCase):
             payload,
             format="json",
         )
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 200, response.data)
         session.refresh_from_db()
         self.assertEqual(session.status, MediaUploadStatus.READY)
         self.assertEqual(session.bytes_uploaded, 1024)
@@ -1174,13 +1229,13 @@ class InstagramImageValidationTests(TestCase):
     def test_landscape_ratio_above_limit_is_rejected(self):
         session = self.make_session(width=683, height=228)
 
-        with self.assertRaisesRegex(MediaUploadValidationError, "683x228.*2.99"):
+        with self.assertRaisesRegex(MediaUploadValidationError, r"683x228.*2\.9956"):
             self.validate(session)
 
     def test_portrait_ratio_below_limit_is_rejected(self):
         session = self.make_session(width=355, height=532)
 
-        with self.assertRaisesRegex(MediaUploadValidationError, "355x532.*0.67"):
+        with self.assertRaisesRegex(MediaUploadValidationError, r"355x532.*0\.6673"):
             self.validate(session)
 
     def test_boundary_ratios_are_accepted(self):
@@ -1192,7 +1247,7 @@ class InstagramImageValidationTests(TestCase):
     def test_ratio_below_new_minimum_is_rejected(self):
         session = self.make_session(width=7497, height=10000)
 
-        with self.assertRaisesRegex(MediaUploadValidationError, "7497x10000.*0.75"):
+        with self.assertRaisesRegex(MediaUploadValidationError, r"7497x10000.*0\.7497"):
             self.validate(session)
 
     def test_facebook_only_target_ignores_instagram_image_constraints(self):
@@ -1372,7 +1427,7 @@ class InstagramImageValidationTests(TestCase):
             content_type="image/jpeg",
         )
 
-        with self.assertRaisesRegex(MediaUploadValidationError, "683x228.*2.99"):
+        with self.assertRaisesRegex(MediaUploadValidationError, r"683x228.*2\.9956"):
             create_post(
                 organization=self.organization,
                 created_by=self.user,

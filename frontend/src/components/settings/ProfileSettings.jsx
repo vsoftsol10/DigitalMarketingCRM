@@ -10,6 +10,8 @@ export default function ProfileSettings({
   profile,
   loading = false,
   error = null,
+  uploadProgress = 0,
+  uploadStage = "",
   onSubmit,
 }) {
   return (
@@ -35,6 +37,8 @@ export default function ProfileSettings({
           profile={profile}
           loading={loading}
           error={error}
+          uploadProgress={uploadProgress}
+          uploadStage={uploadStage}
           onSubmit={onSubmit}
         />
       </Box>

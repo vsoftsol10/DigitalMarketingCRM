@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
@@ -40,7 +41,7 @@ test("AI caption displays a useful 429 message and makes one generation request"
     readFile(componentPath, "utf8"),
     readFile(hookPath, "utf8"),
   ]);
-  const handleGenerate = componentSource.match(/function handleGenerate\(\) \{[\s\S]*?\n  }/);
+  const handleGenerate = componentSource.match(/function handleGenerate\(\) \{[\s\S]*?\n {2}}/);
   assert.ok(handleGenerate, "AI caption click handler should remain present");
   assert.match(componentSource, /<Alert severity="error"/);
   assert.match(componentSource, /formatApiErrorMessage\(error/);
@@ -126,12 +127,18 @@ test("media finalization retry reuses the upload session and does not repeat Clo
       finalizeSession: (...args) => globalThis.__rateLimitTestState.finalizeSession(...args),
     };
   `);
+  const mockR2UploadService = dataModuleUrl(`export default {};`);
+  const mockMediaProvider = dataModuleUrl(
+    `export const CREATE_POST_MEDIA_PROVIDER = "CLOUDINARY";`,
+  );
   const hookFile = path.join(frontendRoot, "src/hooks/post/useMediaUpload.js");
   const { default: useMediaUpload } = await importSourceWithMocks(hookFile, {
     react: mockReact,
     "react-hook-form": mockReactHookForm,
     "../../utils/post/media.utils": mockMediaUtils,
     "../../services/postMediaUpload.service": mockUploadService,
+    "../../services/r2PostMediaUpload.service": mockR2UploadService,
+    "../../constants/postMediaProvider": mockMediaProvider,
     "../../utils/apiErrorMessage": pathToFileURL(
       path.join(frontendRoot, "src/utils/apiErrorMessage.js"),
     ).href,
@@ -164,7 +171,7 @@ test("Calendar publish and manual retry use the shared formatter for 429 errors"
     path.join(frontendRoot, "src/pages/calendar/Calendar.jsx"),
     "utf8",
   );
-  const runAction = calendarSource.match(/async function runAction\([\s\S]*?\n  }/);
+  const runAction = calendarSource.match(/async function runAction\([\s\S]*?\n {2}}/);
 
   assert.ok(runAction, "Calendar action wrapper should remain present");
   assert.match(runAction[0], /actionInFlightRef\.current/);

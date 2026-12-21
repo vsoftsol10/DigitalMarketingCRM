@@ -45,6 +45,11 @@ class PostMediaType(models.TextChoices):
     VIDEO = "VIDEO", "Video"
 
 
+class PostMediaStorageProvider(models.TextChoices):
+    CLOUDINARY = "CLOUDINARY", "Cloudinary"
+    R2 = "R2", "Cloudflare R2"
+
+
 class MediaUploadStatus(models.TextChoices):
     CREATED = "CREATED", "Created"
     UPLOADING = "UPLOADING", "Uploading"
@@ -397,6 +402,7 @@ class PostMedia(BaseModel):
     )
 
     file = models.FileField(
+        blank=True,
         upload_to="posts/%Y/%m/%d/",
         storage=PostMediaCloudinaryStorage(),
         # Direct Cloudinary media uses a prefixed public ID plus a version
@@ -404,6 +410,23 @@ class PostMedia(BaseModel):
         # Keep enough room for the full immutable Cloudinary reference.
         max_length=1024,
     )
+
+    storage_provider = models.CharField(
+        max_length=20,
+        choices=PostMediaStorageProvider.choices,
+        default=PostMediaStorageProvider.CLOUDINARY,
+        db_index=True,
+    )
+
+    r2_upload_session = models.OneToOneField(
+        "common.R2UploadSession",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="post_media",
+    )
+
+    r2_object_key = models.CharField(max_length=512, blank=True, default="")
 
     original_filename = models.CharField(
         max_length=255,
@@ -446,10 +469,40 @@ class PostMedia(BaseModel):
                 ],
                 name="post_media_type_idx",
             ),
+            models.Index(
+                fields=["storage_provider"],
+                name="post_media_provider_idx",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        storage_provider=PostMediaStorageProvider.CLOUDINARY,
+                        r2_upload_session__isnull=True,
+                        r2_object_key="",
+                    )
+                    | models.Q(
+                        storage_provider=PostMediaStorageProvider.R2,
+                        r2_object_key__gt="",
+                    )
+                ),
+                name="post_media_provider_reference_valid",
+            ),
         ]
 
     def __str__(self):
         return self.original_filename or f"Media {self.id}"
+
+    @property
+    def media_access(self):
+        from .media_access import PostMediaAccess
+
+        access = getattr(self, "_media_access", None)
+        if access is None:
+            access = PostMediaAccess(self)
+            self._media_access = access
+        return access
 
 
 # ============================================================

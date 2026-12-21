@@ -3,6 +3,7 @@ import hmac
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.parsers import (
     JSONParser,
@@ -20,6 +21,7 @@ from apps.accounts.serializers import (
     UserProfileUpdateSerializer,
     UserSerializer,
 )
+from apps.accounts.models import User
 
 from apps.accounts.services import (
     change_user_password,
@@ -209,9 +211,13 @@ class MeAPIView(APIView):
             data=serializer.data,
         )
 
+    @transaction.atomic
     def patch(self, request):
+        # Serialize profile changes on the current user before reading or saving
+        # any image reference. Session locks are always acquired after this lock.
+        user = User.objects.select_for_update().get(pk=request.user.pk)
         serializer = UserProfileUpdateSerializer(
-            request.user,
+            user,
             data=request.data,
             partial=True,
         )

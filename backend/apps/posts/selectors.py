@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db.models import Prefetch, Q
 
-from .models import Post, PostMedia, PostPlatform
+from .models import Post, PostMedia, PostPlatform, PostStatus
 
 
 CALENDAR_VISIBLE_STATUSES = {
@@ -11,7 +11,6 @@ CALENDAR_VISIBLE_STATUSES = {
     "SCHEDULED",
     "PUBLISHING",
     "UNRESOLVED",
-    "PUBLISHED",
     "FAILED",
 }
 
@@ -62,6 +61,7 @@ def get_calendar_events(*, user, month=None, search="", organization_id="", soci
             post__organization__is_deleted=False,
             post__organization__created_by=user,
         )
+        .exclude(status=PostStatus.PUBLISHED)
         .select_related("post", "post__organization", "social_account")
         .prefetch_related(Prefetch("post__media", queryset=media_queryset))
     )

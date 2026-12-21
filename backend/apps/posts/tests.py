@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from celery.exceptions import Retry
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 from PIL import Image
 from rest_framework.test import APIClient
@@ -26,7 +26,7 @@ from .publishing.exceptions import (
     PublishingValidationError,
 )
 from .publishing.meta import MetaPublisher
-from .serializers import PostCreateSerializer, PostUpdateSerializer
+from .serializers import PostCreateSerializer, PostMediaInputSerializer, PostUpdateSerializer
 from .services import (
     create_post,
     delete_post,
@@ -51,6 +51,41 @@ def image_file():
     buffer = BytesIO()
     Image.new("RGB", (20, 20)).save(buffer, format="JPEG")
     return SimpleUploadedFile("post.jpg", buffer.getvalue(), content_type="image/jpeg")
+
+
+class MultipartVideoValidationTests(SimpleTestCase):
+    def test_legacy_quicktime_atom_header_is_accepted(self):
+        video = SimpleUploadedFile(
+            "clip.mov", b"\x00\x00\x00\x08wide\x00\x00\x00\x08mdat",
+            content_type="video/quicktime",
+        )
+        serializer = PostMediaInputSerializer(data={"file": video, "media_type": "VIDEO"})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(video.tell(), 0)
+
+    def test_supported_video_headers_are_accepted_and_rewound(self):
+        for name, content_type, brand in (
+            ("clip.mp4", "video/mp4", b"isom"),
+            ("clip.mov", "video/quicktime", b"qt  "),
+        ):
+            with self.subTest(content_type=content_type):
+                video = SimpleUploadedFile(
+                    name, b"\x00\x00\x00\x14ftyp" + brand + b"\x00" * 8,
+                    content_type=content_type,
+                )
+                video.read(4)
+                serializer = PostMediaInputSerializer(data={"file": video, "media_type": "VIDEO"})
+                self.assertTrue(serializer.is_valid(), serializer.errors)
+                self.assertEqual(video.tell(), 0)
+
+    def test_mismatched_video_header_is_rejected(self):
+        video = SimpleUploadedFile(
+            "clip.mov", b"\x00\x00\x00\x14ftypisom" + b"\x00" * 8,
+            content_type="video/quicktime",
+        )
+        serializer = PostMediaInputSerializer(data={"file": video, "media_type": "VIDEO"})
+        self.assertFalse(serializer.is_valid())
+        self.assertEqual(video.tell(), 0)
 
 
 class CalendarPostActionTests(TestCase):
@@ -270,11 +305,11 @@ class CalendarPostActionTests(TestCase):
             publish_post_now(post_id=post.id, organization_id=self.organization.id)
 
     def create_two_target_post(self):
-        instagram_account = SocialAccount.objects.create(
+        instagram_account, _ = SocialAccount.objects.get_or_create(
             organization=self.organization,
             platform=SocialPlatform.INSTAGRAM,
             platform_account_id="calendar-instagram",
-            account_name="Calendar Instagram",
+            defaults={"account_name": "Calendar Instagram"},
         )
         post = Post.objects.create(
             organization=self.organization,
@@ -962,7 +997,7 @@ class CalendarPostActionTests(TestCase):
         failed_target.refresh_from_db()
         published_target.refresh_from_db()
         post.refresh_from_db()
-        self.assertEqual(failed_target.status, PostStatus.DRAFT)
+        self.assertEqual(failed_target.status, PostStatus.PUBLISHING)
         self.assertEqual(failed_target.provider_container_id, "container-1")
         self.assertEqual(failed_target.provider_state, {"upload_session": "resume-1"})
         self.assertEqual(published_target.status, PostStatus.PUBLISHED)
@@ -1818,26 +1853,23 @@ class PostCreationTests(TestCase):
             {"id": "child-video"},
         ]
 
-        with patch.object(
-            MetaPublisher,
-            "_media",
-            return_value=[
-                SimpleNamespace(
-                    media_type="IMAGE",
-                    mime_type="image/jpeg",
-                    file=SimpleNamespace(
-                        url="https://res.cloudinary.com/example/image/upload/posts/2026/one"
-                    ),
+        carousel_media = [
+            SimpleNamespace(
+                media_type="IMAGE",
+                mime_type="image/jpeg",
+                file=SimpleNamespace(
+                    url="https://res.cloudinary.com/example/image/upload/posts/2026/one"
                 ),
-                SimpleNamespace(
-                    media_type="VIDEO",
-                    mime_type="video/mp4",
-                    file=SimpleNamespace(
-                        url="https://res.cloudinary.com/example/video/upload/posts/2026/two"
-                    ),
+            ),
+            SimpleNamespace(
+                media_type="VIDEO",
+                mime_type="video/mp4",
+                file=SimpleNamespace(
+                    url="https://res.cloudinary.com/example/video/upload/posts/2026/two"
                 ),
-            ],
-        ):
+            ),
+        ]
+        with patch.object(MetaPublisher, "_media", return_value=carousel_media):
             with self.assertRaises(MediaProcessingPending):
                 MetaPublisher().publish_instagram(post_platform=target)
 
@@ -1868,9 +1900,11 @@ class PostCreationTests(TestCase):
         client.graph_get.side_effect = [
             {"status_code": "FINISHED"},
             {"status_code": "FINISHED"},
+            {"status_code": "FINISHED"},
         ]
-        with self.assertRaises(MediaProcessingPending):
-            MetaPublisher().publish_instagram(post_platform=target)
+        with patch.object(MetaPublisher, "_media", return_value=carousel_media):
+            with self.assertRaises(MediaProcessingPending):
+                MetaPublisher().publish_instagram(post_platform=target)
 
         self.assertEqual(
             client.graph_post.call_args.kwargs["data"],
@@ -1883,11 +1917,13 @@ class PostCreationTests(TestCase):
         self.assertEqual(target.provider_container_id, "carousel-parent")
 
         client.graph_get.reset_mock()
+        client.graph_get.side_effect = None
         client.graph_get.return_value = {"status_code": "FINISHED"}
         client.graph_post.reset_mock()
         client.graph_post.side_effect = None
         client.graph_post.return_value = {"id": "published-carousel"}
-        result = MetaPublisher().publish_instagram(post_platform=target)
+        with patch.object(MetaPublisher, "_media", return_value=carousel_media):
+            result = MetaPublisher().publish_instagram(post_platform=target)
 
         self.assertEqual(result["external_post_id"], "published-carousel")
         client.graph_post.assert_called_once_with(
@@ -2051,7 +2087,7 @@ class PostCreationTests(TestCase):
             {"carousel_children": ["child-1", "child-2"]},
         )
 
-    @patch("apps.posts.storage.uploader.upload")
+    @patch("apps.posts.storage.uploader.upload_large")
     def test_post_media_storage_retains_video_resource_type_after_upload(
         self,
         upload,
@@ -2065,7 +2101,7 @@ class PostCreationTests(TestCase):
         self.assertEqual(storage._get_resource_type(saved_name), "video")
         self.assertEqual(upload.call_args.kwargs["resource_type"], "video")
 
-    @patch("apps.posts.storage.uploader.upload")
+    @patch("apps.posts.storage.uploader.upload_large")
     def test_post_media_storage_uploads_mp4_as_cloudinary_video(self, upload):
         storage = PostMedia._meta.get_field("file").storage
 
@@ -2076,7 +2112,7 @@ class PostCreationTests(TestCase):
 
         self.assertEqual(upload.call_args.kwargs["resource_type"], "video")
 
-    @patch("apps.posts.storage.uploader.upload")
+    @patch("apps.posts.storage.uploader.upload_large")
     def test_post_media_storage_rewinds_screen_recording_before_video_upload(self, upload):
         storage = PostMedia._meta.get_field("file").storage
         video = SimpleUploadedFile(
@@ -2102,7 +2138,7 @@ class PostCreationTests(TestCase):
         self.assertEqual(saved_name, "__video__/posts/2026/screen-recording")
         self.assertEqual(offsets, [0])
 
-    @patch("apps.posts.storage.uploader.upload")
+    @patch("apps.posts.storage.uploader.upload_large")
     def test_post_media_storage_uses_video_type_from_uploaded_content_type(self, upload):
         storage = PostMedia._meta.get_field("file").storage
         upload.return_value = {"public_id": "posts/2026/downloaded-video"}
@@ -2269,6 +2305,7 @@ class PostCreationTests(TestCase):
             publish_type=PostPublishType.NOW,
             status=PostStatus.PUBLISHING,
         )
+        PostMedia.objects.create(post=post, media_type="IMAGE", file="posts/test.jpg")
         target = PostPlatform.objects.create(
             post=post,
             platform=SocialPlatform.INSTAGRAM,
@@ -2317,6 +2354,7 @@ class PostCreationTests(TestCase):
             publish_type=PostPublishType.NOW,
             status=PostStatus.PUBLISHING,
         )
+        PostMedia.objects.create(post=post, media_type="IMAGE", file="posts/test.jpg")
         target = PostPlatform.objects.create(
             post=post,
             platform=SocialPlatform.INSTAGRAM,
@@ -2488,6 +2526,7 @@ class PostCreationTests(TestCase):
             return_value=[
                 SimpleNamespace(
                     media_type="IMAGE",
+                    file_size=1234,
                     file=SimpleNamespace(url="https://media.example/story.jpg"),
                 )
             ],
@@ -2551,6 +2590,7 @@ class PostCreationTests(TestCase):
             platform=SocialPlatform.FACEBOOK,
             social_account=self.account,
             content_type="POST",
+            status=PostStatus.SCHEDULED,
         )
         PostMedia.objects.create(
             post=scheduled,
@@ -2577,6 +2617,8 @@ class PostCreationTests(TestCase):
             created_by=self.user,
             status=PostStatus.FAILED,
             caption="Failed calendar post",
+            scheduled_at=scheduled_at,
+            timezone="Asia/Kolkata",
         )
         failed_target = PostPlatform.objects.create(
             post=failed,
@@ -2589,7 +2631,7 @@ class PostCreationTests(TestCase):
 
         response = self.api_client.get(
             "/api/posts/calendar/events/",
-            {"month": scheduled_at.strftime("%Y-%m")},
+            {"month": scheduled_at.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m")},
         )
 
         self.assertEqual(response.status_code, 200)
@@ -2601,7 +2643,54 @@ class PostCreationTests(TestCase):
         )
         self.assertEqual(events[str(scheduled_target.id)]["media"][0]["type"], "IMAGE")
         self.assertNotIn(str(published_target.id), events)
-        self.assertNotIn(str(failed_target.id), events)
+        self.assertEqual(events[str(failed_target.id)]["status"], "FAILED")
+
+    def test_calendar_list_excludes_published_targets_even_with_mixed_post_status(self):
+        post = Post.objects.create(
+            organization=self.organization,
+            created_by=self.user,
+            status=PostStatus.PARTIALLY_PUBLISHED,
+        )
+        instagram_account = SocialAccount.objects.create(
+            organization=self.organization,
+            platform=SocialPlatform.INSTAGRAM,
+            platform_account_id="calendar-instagram-mixed",
+            account_name="Calendar Instagram",
+        )
+        published_target = PostPlatform.objects.create(
+            post=post,
+            platform=SocialPlatform.INSTAGRAM,
+            social_account=instagram_account,
+            content_type="POST",
+            status=PostStatus.PUBLISHED,
+            published_at=timezone.now(),
+        )
+        scheduled_target = PostPlatform.objects.create(
+            post=post,
+            platform=SocialPlatform.FACEBOOK,
+            social_account=self.account,
+            content_type="POST",
+            status=PostStatus.SCHEDULED,
+            scheduled_at=timezone.now() + timedelta(hours=1),
+        )
+        failed_target = PostPlatform.objects.create(
+            post=post,
+            platform=SocialPlatform.FACEBOOK,
+            social_account=self.account,
+            content_type="STORY",
+            status=PostStatus.FAILED,
+        )
+
+        response = self.api_client.get("/api/posts/calendar/events/")
+        self.assertEqual(response.status_code, 200)
+        statuses = {event["id"]: event["status"] for event in response.json()["data"]}
+        self.assertNotIn(str(published_target.id), statuses)
+        self.assertEqual(statuses[str(scheduled_target.id)], PostStatus.SCHEDULED)
+        self.assertEqual(statuses[str(failed_target.id)], PostStatus.FAILED)
+
+        filtered = self.api_client.get("/api/posts/calendar/events/", {"status": "PUBLISHED"})
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(filtered.json()["data"], [])
 
     def test_calendar_events_filter_owned_targets_and_search(self):
         other_user = User.objects.create_user(
@@ -2772,7 +2861,7 @@ class PostCreationTests(TestCase):
             password="password",
         )
         other_organization = Organization.objects.create(
-            organization_id="ORG-CALENDAR-DETAIL-OTHER",
+            organization_id="ORG-CAL-DETAIL-OTHER",
             name="Other Organization",
             slug="calendar-detail-other",
             industry="Retail",

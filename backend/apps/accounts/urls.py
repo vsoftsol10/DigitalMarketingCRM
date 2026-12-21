@@ -7,6 +7,10 @@ from apps.accounts.views import (
     MeAPIView,
     RateLimitedTokenRefreshView,
 )
+from apps.accounts.profile_image_upload_views import (
+    ProfileImageUploadSessionCompleteAPIView,
+    ProfileImageUploadSessionCreateAPIView,
+)
 
 urlpatterns = [
     # Authentication
@@ -30,6 +34,16 @@ urlpatterns = [
         "me/",
         MeAPIView.as_view(),
         name="me",
+    ),
+    path(
+        "me/profile-image-upload-sessions/",
+        ProfileImageUploadSessionCreateAPIView.as_view(),
+        name="profile-image-upload-session-create",
+    ),
+    path(
+        "me/profile-image-upload-sessions/<uuid:upload_id>/complete/",
+        ProfileImageUploadSessionCompleteAPIView.as_view(),
+        name="profile-image-upload-session-complete",
     ),
     # Password
     path(

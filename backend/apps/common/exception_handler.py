@@ -8,6 +8,19 @@ from .responses import error_response
 logger = logging.getLogger(__name__)
 
 
+def _validation_message(value):
+    """Find a readable message in a list-shaped validation response."""
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            message = _validation_message(item)
+            if message:
+                return message
+        return ""
+    if isinstance(value, dict):
+        return _validation_message(value.get("detail"))
+    return str(value) if value is not None else ""
+
+
 def custom_exception_handler(exc, context):
     response = exception_handler(
         exc,
@@ -25,16 +38,19 @@ def custom_exception_handler(exc, context):
             status_code=500,
         )
 
-    message = response.data.get(
-        "detail",
-        "Validation Error",
-    )
+    data = response.data
+    if isinstance(data, dict):
+        message = data.get("detail", "Validation Error")
+    else:
+        message = _validation_message(data) or "Validation Error"
 
     wrapped_response = error_response(
         message=str(message),
-        errors=response.data,
+        errors=data,
         status_code=response.status_code,
     )
+    if data is not None:
+        wrapped_response.data["errors"] = data
 
     # Preserve headers that carry API behavior while retaining the project
     # envelope. Avoid copying representation headers such as Content-Length,

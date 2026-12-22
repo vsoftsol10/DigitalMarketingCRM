@@ -5,6 +5,7 @@ import CalendarDayCell from "./CalendarDayCell";
 
 import { TYPOGRAPHY } from "../../theme/typography";
 import { calendarGlassSurfaceSx } from "./calendarGlassSx";
+import { getCalendarGridRange } from "../../utils/calendarDateRange";
 
 const WEEK_DAYS = [
   "Sun",
@@ -17,71 +18,12 @@ const WEEK_DAYS = [
 ];
 
 function createCalendarDays(currentDate) {
-  const startOfMonth =
-    currentDate.startOf("month");
-
-  const endOfMonth =
-    currentDate.endOf("month");
-
-  const firstDay =
-    startOfMonth.day();
-
-  const daysInMonth =
-    endOfMonth.date();
-
-  const previousMonthDays = [];
-
-  for (
-    let i = firstDay - 1;
-    i >= 0;
-    i--
-  ) {
-    previousMonthDays.push(
-      startOfMonth.subtract(
-        i + 1,
-        "day",
-      ),
-    );
+  const { start, end } = getCalendarGridRange(currentDate);
+  const days = [];
+  for (let day = start; !day.isAfter(end, "day"); day = day.add(1, "day")) {
+    days.push(day);
   }
-
-  const currentMonthDays = [];
-
-  for (
-    let day = 1;
-    day <= daysInMonth;
-    day++
-  ) {
-    currentMonthDays.push(
-      startOfMonth.date(day),
-    );
-  }
-
-  const totalDays =
-    previousMonthDays.length +
-    currentMonthDays.length;
-
-  const remainingDays =
-    totalDays % 7 === 0
-      ? 0
-      : 7 - (totalDays % 7);
-
-  const nextMonthDays = [];
-
-  for (
-    let i = 1;
-    i <= remainingDays;
-    i++
-  ) {
-    nextMonthDays.push(
-      endOfMonth.add(i, "day"),
-    );
-  }
-
-  return [
-    ...previousMonthDays,
-    ...currentMonthDays,
-    ...nextMonthDays,
-  ];
+  return days;
 }
 
 export default function CalendarGrid({

@@ -149,6 +149,13 @@ export default function CalendarEventOverview({
           gap: 1.25,
         }}
       >
+        {event.postStatus === "PARTIALLY_PUBLISHED" && (
+          <OverviewCard
+            icon={<BusinessRoundedIcon sx={{ fontSize: 17 }} />}
+            label="Overall post status"
+            value="Partially published"
+          />
+        )}
         <OverviewCard
           icon={
             <BusinessRoundedIcon sx={{ fontSize: 17 }} />

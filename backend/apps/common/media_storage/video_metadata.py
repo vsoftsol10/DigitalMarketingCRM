@@ -42,6 +42,7 @@ def extract_video_metadata(
     timeout_seconds=None,
     correlation_id="",
     heartbeat=None,
+    expected_etag=None,
 ):
     """Extract trusted video metadata with bounded R2 range reads.
 
@@ -112,6 +113,7 @@ def extract_video_metadata(
         signed_url=signed_url,
         object_size=expected_size,
         content_type=content_type,
+        expected_etag=expected_etag,
     )
     try:
         with proxy:
@@ -172,6 +174,8 @@ def extract_video_metadata(
 
     if range_failure == "object_not_found":
         raise MediaStorageError("R2 object was not found.")
+    if range_failure == "source_identity_changed":
+        raise VideoMetadataError("The uploaded video changed during verification.")
     if range_failure == "range_transport_error":
         raise MediaStorageError("R2 range retrieval failed temporarily.")
 

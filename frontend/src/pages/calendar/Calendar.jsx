@@ -334,6 +334,7 @@ import calendarService from "../../services/calendar.service";
 import postService from "../../services/post.service";
 
 import { DEFAULT_CALENDAR_FILTERS } from "../../constants/calendar/calendar.constants";
+import { updateCalendarFilters } from "../../utils/calendarFilters";
 
 const calendarStateSurfaceSx = {
   border: "1px solid #DCE3F1",
@@ -482,19 +483,11 @@ export default function Calendar() {
     navigate,
   ]);
 
-  useEffect(() => {
-    if (!selectedEvent) {
-      return;
-    }
-
-    const refreshedEvent = events.find(
+  const displayedEvent = selectedEvent && (
+    events.find(
       (event) => (event.targetId || event.id) === (selectedEvent.targetId || selectedEvent.id),
-    );
-
-    if (refreshedEvent) {
-      setSelectedEvent(refreshedEvent);
-    }
-  }, [events, selectedEvent]);
+    ) || selectedEvent
+  );
 
   // ==========================================
   // MONTH NAVIGATION
@@ -533,10 +526,7 @@ export default function Calendar() {
   // ==========================================
 
   function handleFilterChange(field, value) {
-    setFilters((current) => ({
-      ...current,
-      [field]: value,
-    }));
+    setFilters((current) => updateCalendarFilters(current, field, value));
   }
 
   // ==========================================
@@ -563,6 +553,7 @@ export default function Calendar() {
     setFilters(emptyFilters);
 
     setAppliedFilters(emptyFilters);
+    setSearch("");
   }
 
   // ==========================================
@@ -588,11 +579,14 @@ export default function Calendar() {
   }
 
   function getEventIdentifiers(event) {
+    if (event?.isPostDraft) {
+      throw new Error("This draft has no publishing destination.");
+    }
     const organizationId = event?.organizationId || event?.organization?.id;
     const postId = event?.postId;
     const targetId = event?.targetId || event?.id;
 
-    if (!organizationId || !postId) {
+    if (!organizationId || !postId || !targetId) {
       throw new Error("This calendar event is missing its post details.");
     }
 
@@ -1014,6 +1008,7 @@ export default function Calendar() {
         onClear={handleClearFilters}
         organizations={filterOptions.organizations}
         socialAccounts={filterOptions.socialAccounts}
+        platforms={filterOptions.platforms}
         contentTypes={filterOptions.contentTypes}
         statuses={filterOptions.statuses}
       />
@@ -1024,7 +1019,7 @@ export default function Calendar() {
 
       <CalendarEventDetails
         open={eventDetailsOpen}
-        event={selectedEvent}
+        event={displayedEvent}
         onClose={handleEventDetailsClose}
         onReschedule={handleSchedule}
         onPublishNow={handlePublishNowRequest}
@@ -1049,8 +1044,8 @@ export default function Calendar() {
         open={Boolean(confirmation)}
         title={
           confirmation?.type === "delete"
-            ? "Delete post"
-            : "Publish post now"
+            ? "Delete destination"
+            : "Publish to this destination"
         }
         message={
           confirmation?.type === "delete"
@@ -1060,8 +1055,8 @@ export default function Calendar() {
         entityName={confirmation?.event?.title || "this post"}
         description={
           confirmation?.type === "delete"
-            ? "This action cannot be undone."
-            : "It will be queued for publishing immediately."
+          ? "Only this destination will be removed. Other destinations remain unchanged."
+          : "This destination will be queued for publishing immediately."
         }
         confirmText={actionLoading
           ? loadingAction === "delete" ? "Deleting..." : "Publishing..."

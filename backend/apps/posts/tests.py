@@ -1,5 +1,5 @@
-from contextlib import contextmanager
-from datetime import timedelta
+from contextlib import contextmanager, nullcontext
+from datetime import datetime, timedelta
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -26,6 +26,7 @@ from .publishing.exceptions import (
     PublishingValidationError,
 )
 from .publishing.meta import MetaPublisher
+from .selectors import get_calendar_event_local_datetime, get_calendar_event_status
 from .serializers import PostCreateSerializer, PostMediaInputSerializer, PostUpdateSerializer
 from .services import (
     create_post,
@@ -86,6 +87,23 @@ class MultipartVideoValidationTests(SimpleTestCase):
         serializer = PostMediaInputSerializer(data={"file": video, "media_type": "VIDEO"})
         self.assertFalse(serializer.is_valid())
         self.assertEqual(video.tell(), 0)
+
+
+class CalendarDateProjectionTests(SimpleTestCase):
+    def test_target_status_and_dates_do_not_use_sibling_publication(self):
+        created = datetime.fromisoformat("2026-12-01T00:00:00+00:00")
+        scheduled = datetime.fromisoformat("2026-12-31T20:00:00+00:00")
+        published = datetime.fromisoformat("2026-12-15T00:00:00+00:00")
+        post = SimpleNamespace(status=PostStatus.PARTIALLY_PUBLISHED, created_at=created,
+                               scheduled_at=None, published_at=published, timezone="UTC")
+        target = SimpleNamespace(post=post, status=PostStatus.SCHEDULED, scheduled_at=scheduled,
+                                 published_at=None, updated_at=created, scheduled_timezone="Asia/Kolkata")
+        self.assertEqual(get_calendar_event_status(target), PostStatus.SCHEDULED)
+        self.assertEqual(get_calendar_event_local_datetime(target).date().isoformat(), "2027-01-01")
+        target.status = PostStatus.FAILED
+        self.assertEqual(get_calendar_event_local_datetime(target).date().isoformat(), "2027-01-01")
+        target.status = PostStatus.DRAFT
+        self.assertEqual(get_calendar_event_local_datetime(target).date().isoformat(), "2026-12-01")
 
 
 class CalendarPostActionTests(TestCase):
@@ -2206,7 +2224,8 @@ class PostCreationTests(TestCase):
         decrypt_token.return_value = "access-token"
         client_class.return_value.graph_post.return_value = {"id": "story-container"}
 
-        with patch.object(
+        with patch("apps.posts.instagram_story_image.prepare_instagram_story_image",
+                   return_value=nullcontext(None)), patch.object(
             MetaPublisher,
             "_media",
             return_value=[
@@ -2260,10 +2279,12 @@ class PostCreationTests(TestCase):
         decrypt_token.return_value = "access-token"
         client_class.return_value.graph_post.side_effect = InstagramAPIError(
             "Instagram rejected the source image.",
+            status_code=400,
             error_payload={"error": {"code": 9004}},
         )
 
-        with patch.object(
+        with patch("apps.posts.instagram_story_image.prepare_instagram_story_image",
+                   return_value=nullcontext(None)), patch.object(
             MetaPublisher,
             "_media",
             return_value=[
@@ -2383,117 +2404,28 @@ class PostCreationTests(TestCase):
         self.assertEqual(_pending_retry_countdown(pending, 100), 15 * 60)
         self.assertEqual(_pending_retry_countdown(normal, 10), 30)
 
+    @patch("apps.posts.publishing.facebook_video_story.publish_facebook_video_story")
     @patch("apps.posts.publishing.meta.MetaCredentialService.get_access_token")
     @patch("apps.posts.publishing.meta.MetaAPIClient")
-    def test_facebook_video_story_uses_video_stories_endpoint(
-        self,
-        client_class,
-        get_token,
-    ):
+    def test_facebook_video_story_routes_to_recovery(self, client_class, get_token, publish_story):
         post = Post.objects.create(
-            organization=self.organization,
-            created_by=self.user,
-            publish_type=PostPublishType.NOW,
-            status=PostStatus.PUBLISHING,
+            organization=self.organization, created_by=self.user,
+            publish_type=PostPublishType.NOW, status=PostStatus.PUBLISHING,
         )
         target = PostPlatform.objects.create(
-            post=post,
-            platform=SocialPlatform.FACEBOOK,
-            social_account=self.account,
-            content_type="STORY",
+            post=post, platform=SocialPlatform.FACEBOOK,
+            social_account=self.account, content_type="STORY",
         )
-        get_token.return_value = "access-token"
-        client_class.return_value.post.side_effect = [
-            {
-                "video_id": "story-video-1",
-                "upload_url": "https://upload.example/story-video",
-            },
-            {"id": "story-1"},
-        ]
-
-        with patch.object(
-            MetaPublisher,
-            "_media",
-            return_value=[
-                SimpleNamespace(
-                    media_type="VIDEO",
-                    file=SimpleNamespace(
-                        url="https://media.example/story.mp4",
-                        size=100,
-                        open=lambda mode: None,
-                        close=lambda: None,
-                    ),
-                    file_size=100,
-                )
-            ],
-        ):
-            MetaPublisher().publish_facebook(post_platform=target)
-
-        self.assertEqual(
-            client_class.return_value.post.call_args_list[0].args[0],
-            "/page-1/video_stories",
+        media = SimpleNamespace(media_type="VIDEO", file_size=100)
+        get_token.return_value = "test-token"
+        publish_story.return_value = {"external_post_id": "story-1"}
+        with patch.object(MetaPublisher, "_media", return_value=[media]):
+            result = MetaPublisher().publish_facebook(post_platform=target)
+        self.assertEqual(result["external_post_id"], "story-1")
+        publish_story.assert_called_once_with(
+            api=client_class.return_value, token="test-token",
+            page_id=self.account.platform_account_id, target=target, media=media,
         )
-        self.assertEqual(
-            client_class.return_value.post.call_args_list[0].kwargs["data"],
-            {"upload_phase": "START"},
-        )
-        upload_call = client_class.return_value.upload_reel_video.call_args
-        self.assertEqual(upload_call.args[0], "https://upload.example/story-video")
-        self.assertEqual(upload_call.kwargs["access_token"], "access-token")
-        self.assertEqual(upload_call.kwargs["file_size"], 100)
-        self.assertEqual(
-            client_class.return_value.post.call_args_list[1].args[0],
-            "/page-1/video_stories",
-        )
-        self.assertEqual(
-            client_class.return_value.post.call_args_list[1].kwargs["data"],
-            {
-                "upload_phase": "FINISH",
-                "video_id": "story-video-1",
-                "video_state": "PUBLISHED",
-            },
-        )
-
-    @patch("apps.posts.publishing.meta.MetaCredentialService.get_access_token")
-    @patch("apps.posts.publishing.meta.MetaAPIClient")
-    def test_facebook_video_story_requires_upload_session(
-        self,
-        client_class,
-        get_token,
-    ):
-        post = Post.objects.create(
-            organization=self.organization,
-            created_by=self.user,
-            publish_type=PostPublishType.NOW,
-            status=PostStatus.PUBLISHING,
-        )
-        target = PostPlatform.objects.create(
-            post=post,
-            platform=SocialPlatform.FACEBOOK,
-            social_account=self.account,
-            content_type="STORY",
-        )
-        get_token.return_value = "access-token"
-        client_class.return_value.post.return_value = {"video_id": "story-video-1"}
-
-        with patch.object(
-            MetaPublisher,
-            "_media",
-            return_value=[
-                SimpleNamespace(
-                    media_type="VIDEO",
-                    file=SimpleNamespace(
-                        url="https://media.example/story.mp4",
-                        size=100,
-                    ),
-                    file_size=100,
-                )
-            ],
-        ):
-            with self.assertRaises(ProviderPublishingError):
-                MetaPublisher().publish_facebook(post_platform=target)
-
-        client_class.return_value.upload_reel_video.assert_not_called()
 
     @patch("apps.posts.publishing.meta.MetaCredentialService.get_access_token")
     @patch("apps.posts.publishing.meta.MetaAPIClient")
@@ -2602,7 +2534,8 @@ class PostCreationTests(TestCase):
             organization=self.organization,
             created_by=self.user,
             status=PostStatus.PUBLISHED,
-            published_at=timezone.now(),
+            published_at=scheduled_at,
+            timezone="Asia/Kolkata",
         )
         published_target = PostPlatform.objects.create(
             post=published,
@@ -2642,10 +2575,26 @@ class PostCreationTests(TestCase):
             scheduled_at.astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat(),
         )
         self.assertEqual(events[str(scheduled_target.id)]["media"][0]["type"], "IMAGE")
-        self.assertNotIn(str(published_target.id), events)
+        self.assertEqual(events[str(published_target.id)]["status"], "PUBLISHED")
         self.assertEqual(events[str(failed_target.id)]["status"], "FAILED")
 
-    def test_calendar_list_excludes_published_targets_even_with_mixed_post_status(self):
+    def test_calendar_includes_drafts_without_destinations(self):
+        post = Post.objects.create(
+            organization=self.organization, created_by=self.user,
+            status=PostStatus.DRAFT, caption="Unassigned draft", timezone="Asia/Kolkata",
+            scheduled_at=datetime.fromisoformat("2026-12-31T20:00:00+00:00"),
+        )
+        url = "/api/posts/calendar/events/"
+        response = self.api_client.get(url, {"month": "2027-01", "status": "DRAFT"})
+        self.assertEqual(response.status_code, 200)
+        event = next(e for e in response.json()["data"] if e["post_id"] == str(post.id))
+        self.assertTrue(event["is_post_draft"])
+        self.assertEqual(event["date"], "2027-01-01")
+        self.assertEqual(event["status"], "DRAFT")
+        filtered = self.api_client.get(url, {"platform": "FACEBOOK"}).json()["data"]
+        self.assertNotIn(str(post.id), {e["post_id"] for e in filtered})
+
+    def test_calendar_list_includes_mixed_target_statuses(self):
         post = Post.objects.create(
             organization=self.organization,
             created_by=self.user,
@@ -2684,13 +2633,97 @@ class PostCreationTests(TestCase):
         response = self.api_client.get("/api/posts/calendar/events/")
         self.assertEqual(response.status_code, 200)
         statuses = {event["id"]: event["status"] for event in response.json()["data"]}
-        self.assertNotIn(str(published_target.id), statuses)
+        self.assertEqual(statuses[str(published_target.id)], PostStatus.PUBLISHED)
         self.assertEqual(statuses[str(scheduled_target.id)], PostStatus.SCHEDULED)
         self.assertEqual(statuses[str(failed_target.id)], PostStatus.FAILED)
 
         filtered = self.api_client.get("/api/posts/calendar/events/", {"status": "PUBLISHED"})
         self.assertEqual(filtered.status_code, 200)
-        self.assertEqual(filtered.json()["data"], [])
+        self.assertEqual(
+            [event["id"] for event in filtered.json()["data"]],
+            [str(published_target.id)],
+        )
+        partial = self.api_client.get(
+            "/api/posts/calendar/events/", {"status": "PARTIALLY_PUBLISHED"},
+        )
+        self.assertEqual(
+            {event["id"] for event in partial.json()["data"]},
+            {str(published_target.id), str(scheduled_target.id), str(failed_target.id)},
+        )
+
+    def test_calendar_combines_organization_account_platform_and_status_filters(self):
+        other_org = Organization.objects.create(
+            organization_id="ORG-CAL-SECOND", name="Second", slug="calendar-second",
+            industry="Retail", created_by=self.user,
+        )
+        other_account = SocialAccount.objects.create(
+            organization=other_org, platform=SocialPlatform.INSTAGRAM,
+            platform_account_id="calendar-second-ig", account_name="Second Instagram",
+        )
+        first = Post.objects.create(organization=self.organization, created_by=self.user)
+        second = Post.objects.create(organization=other_org, created_by=self.user)
+        first_target = PostPlatform.objects.create(
+            post=first, social_account=self.account, platform=SocialPlatform.FACEBOOK,
+            content_type="STORY", status=PostStatus.FAILED,
+        )
+        second_target = PostPlatform.objects.create(
+            post=second, social_account=other_account, platform=SocialPlatform.INSTAGRAM,
+            content_type="POST", status=PostStatus.PUBLISHED,
+        )
+        url = "/api/posts/calendar/events/"
+        response = self.api_client.get(url, {
+            "organization": other_org.organization_id, "social_account": str(other_account.id),
+            "platform": "INSTAGRAM", "content_type": "post", "status": "published",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([event["id"] for event in response.json()["data"]], [str(second_target.id)])
+        mismatch = self.api_client.get(url, {
+            "organization": self.organization.organization_id, "social_account": str(other_account.id),
+        })
+        self.assertEqual(mismatch.json()["data"], [])
+        unfiltered = self.api_client.get(url)
+        self.assertEqual(
+            {event["id"] for event in unfiltered.json()["data"]},
+            {str(first_target.id), str(second_target.id)},
+        )
+        options = self.api_client.get("/api/posts/calendar/filters/").json()["data"]
+        account_options = {item["value"]: item for item in options["social_accounts"]}
+        self.assertEqual(account_options[str(other_account.id)]["organization_id"], other_org.organization_id)
+        self.assertEqual({item["value"] for item in options["platforms"]}, {"FACEBOOK", "INSTAGRAM"})
+
+    def test_calendar_date_range_uses_target_timezone_at_month_boundary(self):
+        instant = datetime.fromisoformat("2026-12-31T20:00:00+00:00")
+        post = Post.objects.create(
+            organization=self.organization, created_by=self.user, timezone="UTC",
+            status=PostStatus.PARTIALLY_PUBLISHED,
+        )
+        target = PostPlatform.objects.create(
+            post=post, social_account=self.account, platform=SocialPlatform.FACEBOOK,
+            content_type="POST", status=PostStatus.PUBLISHED,
+            published_at=instant, scheduled_timezone="Asia/Kolkata",
+        )
+        url = "/api/posts/calendar/events/"
+        january = self.api_client.get(url, {"month": "2027-01"}).json()["data"]
+        self.assertEqual([(e["id"], e["date"]) for e in january], [(str(target.id), "2027-01-01")])
+        december = self.api_client.get(url, {"month": "2026-12"}).json()["data"]
+        self.assertEqual(december, [])
+        visible = self.api_client.get(url, {"start_date": "2026-12-27", "end_date": "2027-01-02"})
+        self.assertEqual([e["id"] for e in visible.json()["data"]], [str(target.id)])
+        invalid = self.api_client.get(url, {"start_date": "2027-01-02", "end_date": "2026-12-27"})
+        self.assertEqual(invalid.status_code, 400)
+
+    def test_calendar_returns_all_targets_without_pagination_truncation(self):
+        posts = Post.objects.bulk_create([
+            Post(organization=self.organization, created_by=self.user) for _ in range(105)
+        ])
+        PostPlatform.objects.bulk_create([
+            PostPlatform(post=post, social_account=self.account, platform=SocialPlatform.FACEBOOK,
+                         content_type="POST", status=PostStatus.DRAFT)
+            for post in posts
+        ])
+        response = self.api_client.get("/api/posts/calendar/events/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["data"]), 105)
 
     def test_calendar_events_filter_owned_targets_and_search(self):
         other_user = User.objects.create_user(

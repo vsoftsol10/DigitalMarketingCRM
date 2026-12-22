@@ -22,7 +22,7 @@ class R2RangeProbeProxy:
     open-ended requests are clipped and a full-object response is refused.
     """
 
-    def __init__(self, *, signed_url, object_size, content_type):
+    def __init__(self, *, signed_url, object_size, content_type, expected_etag=None):
         parsed_url = urlsplit(signed_url)
         if (
             parsed_url.scheme != "https"
@@ -35,6 +35,7 @@ class R2RangeProbeProxy:
             raise ValueError("R2 object size must be a positive integer.")
 
         self._signed_url = signed_url
+        self._expected_etag = expected_etag
         self._object_size = object_size
         self._content_type = content_type or "application/octet-stream"
         self._token = secrets.token_urlsafe(24)
@@ -140,7 +141,10 @@ class R2RangeProbeProxy:
                 try:
                     upstream = requests.get(
                         proxy._signed_url,
-                        headers={"Range": range_header},
+                        headers={
+                            "Range": range_header,
+                            **({"If-Match": proxy._expected_etag} if proxy._expected_etag else {}),
+                        },
                         stream=True,
                         allow_redirects=False,
                         timeout=UPSTREAM_TIMEOUT,
@@ -152,6 +156,10 @@ class R2RangeProbeProxy:
                     return
 
                 try:
+                    if proxy._expected_etag and upstream.headers.get("ETag") != proxy._expected_etag:
+                        proxy._set_failure("source_identity_changed")
+                        self._write_headers(502, {"Content-Length": "0"})
+                        return
                     if upstream.status_code == 404:
                         proxy._set_failure("object_not_found")
                         self._write_headers(404, {"Content-Length": "0"})

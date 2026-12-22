@@ -105,6 +105,7 @@ class R2VideoInspectionTaskTests(TestCase):
             key=self.session.object_key,
             size=self.session.expected_size,
             content_type=self.session.content_type,
+            etag='"verified-test-etag"',
         )
         storage.read_prefix.return_value = bytes.fromhex("000000186674797069736f6d")
         return storage
@@ -131,6 +132,7 @@ class R2VideoInspectionTaskTests(TestCase):
         self.assertEqual(self.session.status, R2UploadSession.Status.COMPLETED)
         self.assertEqual(self.session.actual_size, 1024)
         self.assertEqual(self.session.metadata["duration"], 12.5)
+        self.assertEqual(self.session.metadata["verified_r2_etag"], '"verified-test-etag"')
         self.assertIsNone(self.session.processing_token)
         duplicate = inspect_r2_video_metadata_task.run(
             str(self.session.id), self.processing_token

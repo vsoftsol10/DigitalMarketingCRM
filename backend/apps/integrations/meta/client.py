@@ -532,6 +532,53 @@ class MetaAPIClient:
 
         return self._handle_response(response)
 
+    def upload_story_video(self, upload_url, *, access_token, video_file, file_size, offset):
+        """Send the remaining Story bytes to the exact Meta-issued upload URL."""
+        parsed = urlsplit(upload_url)
+        if (
+            parsed.scheme != "https" or parsed.hostname != "rupload.facebook.com"
+            or parsed.username or parsed.password or parsed.port not in (None, 443)
+            or not access_token or isinstance(offset, bool) or not isinstance(offset, int)
+            or isinstance(file_size, bool) or not isinstance(file_size, int)
+            or not 0 <= offset < file_size
+        ):
+            raise MetaAPIError("Invalid Facebook Story upload parameters.")
+        upload_started = time.monotonic()
+        try:
+            response = requests.post(
+                upload_url,
+                data=_SizedStreamingBody(video_file, file_size - offset),
+                headers={
+                    "Authorization": f"OAuth {access_token}",
+                    "offset": str(offset),
+                    "file_size": str(file_size),
+                    "Content-Length": str(file_size - offset),
+                    "Content-Type": "application/octet-stream",
+                },
+                timeout=self.timeout,
+                allow_redirects=False,
+            )
+        except requests.exceptions.SSLError as exc:
+            from .exceptions import MetaStoryTransferError
+            reason = self._safe_ssl_failure_reason(exc)
+            logger.warning(
+                "Meta Story binary upload failed exception_type=%s reason=%s "
+                "upload_host=rupload.facebook.com offset=%s file_size=%s duration_ms=%d",
+                type(exc).__name__, reason, offset, file_size,
+                int((time.monotonic() - upload_started) * 1000),
+            )
+            raise MetaStoryTransferError(reason) from None
+        except requests.RequestException:
+            from .exceptions import MetaStoryTransferError
+            logger.warning(
+                "Meta Story binary upload transport failure offset=%s file_size=%s duration_ms=%d",
+                offset, file_size, int((time.monotonic() - upload_started) * 1000),
+            )
+            raise MetaStoryTransferError("transport_error") from None
+        if 300 <= response.status_code < 400:
+            raise MetaAPIError("Facebook Story upload redirect rejected.")
+        return self._handle_response(response)
+
     def upload_reel_video(
         self,
         upload_url: str,

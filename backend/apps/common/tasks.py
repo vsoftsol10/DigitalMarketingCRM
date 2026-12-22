@@ -311,7 +311,16 @@ def inspect_r2_video_metadata_task(self, session_id, processing_token):
             or (object_metadata.content_type or "").lower() != session.content_type.lower()
         ):
             raise VideoMetadataError("Uploaded video metadata did not match the session.")
-        prefix = storage.read_prefix(session.object_key)
+        from .media_storage.r2 import PinnedR2VideoStorage
+        etag = object_metadata.etag
+        has_verified_etag = (
+            isinstance(etag, str) and bool(etag.strip()) and not etag.startswith("W/")
+        )
+        pinned_storage = (
+            PinnedR2VideoStorage(storage, etag, object_metadata.size)
+            if has_verified_etag else storage
+        )
+        prefix = pinned_storage.read_prefix(session.object_key)
         if not media_signature_matches(session.content_type, prefix):
             raise VideoMetadataError("Uploaded video signature was invalid.")
         logger.info(
@@ -323,19 +332,20 @@ def inspect_r2_video_metadata_task(self, session_id, processing_token):
         )
 
         metadata = extract_video_metadata(
-            storage,
+            pinned_storage,
             session.object_key,
             expected_size=session.expected_size,
             max_size=session.expected_size,
             content_type=session.content_type,
             correlation_id=str(session_id),
             heartbeat=lambda: _heartbeat(session_id, processing_token, worker_token),
+            expected_etag=etag if has_verified_etag else None,
         )
         _complete_session(
             session_id,
             processing_token,
             worker_token,
-            metadata,
+            {**metadata, "verified_r2_etag": etag if has_verified_etag else None},
             object_metadata.size,
         )
         return {"status": R2UploadSession.Status.COMPLETED}

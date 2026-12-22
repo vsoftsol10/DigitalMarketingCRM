@@ -1,18 +1,35 @@
-from datetime import datetime
+from datetime import date, datetime
+from dataclasses import dataclass
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db.models import Prefetch, Q
+from rest_framework.exceptions import ValidationError
 
-from .models import Post, PostMedia, PostPlatform, PostStatus
+from .models import Post, PostMedia, PostPlatform
 
 
-CALENDAR_VISIBLE_STATUSES = {
-    "DRAFT",
-    "SCHEDULED",
-    "PUBLISHING",
-    "UNRESOLVED",
-    "FAILED",
-}
+@dataclass
+class CalendarDraft:
+    """A draft without a destination; never use its ID as a target ID."""
+
+    post: Post
+    status = "DRAFT"
+    platform = ""
+    content_type = ""
+    social_account = None
+    scheduled_at = None
+    published_at = None
+    scheduled_timezone = ""
+    error_message = ""
+
+    @property
+    def id(self):
+        return f"draft-{self.post.id}"
+
+    @property
+    def updated_at(self):
+        return self.post.updated_at
 
 
 def get_calendar_event_status(target):
@@ -32,9 +49,11 @@ def get_calendar_event_datetime(target):
     if status == "SCHEDULED":
         return target.scheduled_at or post.scheduled_at
     if status == "PUBLISHED":
-        return target.published_at or post.published_at
+        return target.published_at or post.published_at or post.created_at
     if status == "FAILED":
-        return target.published_at or post.published_at or post.scheduled_at or post.created_at
+        return target.published_at or target.scheduled_at or post.scheduled_at or target.updated_at or post.created_at
+    if status == "DRAFT":
+        return post.scheduled_at or post.created_at
     return post.created_at
 
 
@@ -50,7 +69,7 @@ def get_calendar_event_local_datetime(target):
         return event_datetime.astimezone(ZoneInfo("UTC"))
 
 
-def get_calendar_events(*, user, month=None, search="", organization_id="", social_account_id="", content_type="", status=""):
+def get_calendar_events(*, user, month=None, start_date="", end_date="", search="", organization_id="", social_account_id="", platform="", content_type="", status=""):
     """Return owned PostPlatform rows with all data needed by Calendar."""
 
     media_queryset = PostMedia.objects.filter(is_deleted=False).order_by("sort_order")
@@ -61,7 +80,6 @@ def get_calendar_events(*, user, month=None, search="", organization_id="", soci
             post__organization__is_deleted=False,
             post__organization__created_by=user,
         )
-        .exclude(status=PostStatus.PUBLISHED)
         .select_related("post", "post__organization", "social_account")
         .prefetch_related(Prefetch("post__media", queryset=media_queryset))
     )
@@ -69,7 +87,18 @@ def get_calendar_events(*, user, month=None, search="", organization_id="", soci
     if organization_id:
         queryset = queryset.filter(post__organization__organization_id=organization_id)
     if social_account_id:
+        try:
+            social_account_id = UUID(str(social_account_id))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValidationError({"social_account": "Provide a valid account ID."}) from exc
         queryset = queryset.filter(social_account_id=social_account_id)
+    if platform:
+        queryset = queryset.filter(platform__iexact=platform.strip())
+    if status:
+        if status.strip().upper() == "PARTIALLY_PUBLISHED":
+            queryset = queryset.filter(post__status__iexact="PARTIALLY_PUBLISHED")
+        else:
+            queryset = queryset.filter(status__iexact=status.strip())
     if content_type:
         queryset = queryset.filter(content_type__iexact=content_type)
     if search:
@@ -83,18 +112,40 @@ def get_calendar_events(*, user, month=None, search="", organization_id="", soci
         )
 
     targets = list(queryset.order_by("post__created_at", "created_at"))
-    requested_status = status.upper()
-    targets = [
-        target
-        for target in targets
-        if (not requested_status or get_calendar_event_status(target) == requested_status)
-    ]
-
-    if month:
+    if (
+        not social_account_id and not platform and not content_type
+        and (not status or status.strip().upper() == "DRAFT")
+    ):
+        drafts = Post.objects.filter(
+            organization__created_by=user, organization__is_deleted=False,
+            is_deleted=False, status="DRAFT",
+        ).exclude(platforms__is_deleted=False).select_related("organization").prefetch_related(
+            Prefetch("media", queryset=media_queryset)
+        )
+        if organization_id:
+            drafts = drafts.filter(organization__organization_id=organization_id)
+        if search:
+            drafts = drafts.filter(Q(caption__icontains=search) | Q(organization__name__icontains=search))
+        targets.extend(CalendarDraft(post) for post in drafts)
+    if start_date or end_date:
+        try:
+            start = date.fromisoformat(start_date) if start_date else None
+            end = date.fromisoformat(end_date) if end_date else None
+            if start and end and start > end:
+                raise ValueError
+        except (ValueError, TypeError) as exc:
+            raise ValidationError({"date_range": "Provide a valid inclusive date range."}) from exc
+        targets = [
+            target for target in targets
+            if (event_datetime := get_calendar_event_local_datetime(target))
+            and (not start or event_datetime.date() >= start)
+            and (not end or event_datetime.date() <= end)
+        ]
+    elif month:
         try:
             month_start = datetime.strptime(month, "%Y-%m").date().replace(day=1)
-        except ValueError:
-            return []
+        except ValueError as exc:
+            raise ValidationError({"month": "Use YYYY-MM."}) from exc
         targets = [
             target
             for target in targets

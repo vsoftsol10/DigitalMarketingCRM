@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit, urlunsplit
 
+from django.conf import settings
 from django.utils import timezone
 
 from apps.integrations.instagram.client import InstagramAPIClient
@@ -25,6 +26,8 @@ from ..facebook_image_optimization import (
     optimized_facebook_image,
 )
 from ..media_access import PostMediaAccess
+from ..models import PostMediaStorageProvider
+from ..instagram_story_image import publish_instagram_image_story
 
 
 logger = logging.getLogger(__name__)
@@ -290,142 +293,11 @@ class MetaPublisher(BasePublisher):
                     "Facebook Stories require exactly one media file."
                 )
             if media[0].media_type == "VIDEO":
-                story_media = media[0]
-                operation = "start_request"
-                file_size = story_media.file_size
-                duration = getattr(story_media, "duration", None) or "unknown"
-                try:
-                    logger.info(
-                        "FACEBOOK_STORY_STAGE target_id=%s platform=facebook "
-                        "media_type=%s duration=%s file_size=%s operation=%s event=start_begin",
-                        getattr(post_platform, "id", None),
-                        story_media.media_type,
-                        duration,
-                        file_size,
-                        operation,
-                    )
-                    started = api.post(
-                        f"/{account.platform_account_id}/video_stories",
-                        access_token=token,
-                        data={"upload_phase": "START"},
-                    )
-                    video_id = started.get("video_id")
-                    upload_url = started.get("upload_url")
-                    if not video_id or not upload_url:
-                        raise ProviderPublishingError(
-                            "Facebook did not return a Story video upload session."
-                        )
-                    logger.info(
-                        "FACEBOOK_STORY_STAGE target_id=%s platform=facebook "
-                        "media_type=%s duration=%s file_size=%s operation=%s "
-                        "event=start_complete http_status=%s",
-                        getattr(post_platform, "id", None),
-                        story_media.media_type,
-                        duration,
-                        file_size,
-                        operation,
-                        getattr(api, "last_response_status_code", None),
-                    )
-
-                    operation = "media_file_open"
-                    logger.info(
-                        "FACEBOOK_STORY_STAGE target_id=%s platform=facebook "
-                        "media_type=%s duration=%s file_size=%s operation=%s event=begin",
-                        getattr(post_platform, "id", None),
-                        story_media.media_type,
-                        duration,
-                        file_size,
-                        operation,
-                    )
-                    story_access = self._media_access(story_media)
-                    video_file = story_access.open("rb")
-                    if not file_size:
-                        file_size = story_access.size
-                    logger.info(
-                        "FACEBOOK_STORY_STAGE target_id=%s platform=facebook "
-                        "media_type=%s duration=%s file_size=%s operation=%s event=complete",
-                        getattr(post_platform, "id", None),
-                        story_media.media_type,
-                        duration,
-                        file_size,
-                        operation,
-                    )
-                    try:
-                        operation = "binary_upload"
-                        logger.info(
-                            "FACEBOOK_STORY_STAGE target_id=%s platform=facebook "
-                            "media_type=%s duration=%s file_size=%s operation=%s event=begin",
-                            getattr(post_platform, "id", None),
-                            story_media.media_type,
-                            duration,
-                            file_size,
-                            operation,
-                        )
-                        api.upload_reel_video(
-                            upload_url,
-                            access_token=token,
-                            video_file=video_file,
-                            file_size=file_size,
-                        )
-                        logger.info(
-                            "FACEBOOK_STORY_STAGE target_id=%s platform=facebook "
-                            "media_type=%s duration=%s file_size=%s operation=%s "
-                            "event=complete http_status=%s",
-                            getattr(post_platform, "id", None),
-                            story_media.media_type,
-                            duration,
-                            file_size,
-                            operation,
-                            getattr(api, "last_response_status_code", None),
-                        )
-                    finally:
-                        story_access.close()
-
-                    operation = "finish_request"
-                    logger.info(
-                        "FACEBOOK_STORY_STAGE target_id=%s platform=facebook "
-                        "media_type=%s duration=%s file_size=%s operation=%s event=begin",
-                        getattr(post_platform, "id", None),
-                        story_media.media_type,
-                        duration,
-                        file_size,
-                        operation,
-                    )
-                    result = api.post(
-                        f"/{account.platform_account_id}/video_stories",
-                        access_token=token,
-                        data={
-                            "upload_phase": "FINISH",
-                            "video_id": str(video_id),
-                            "video_state": "PUBLISHED",
-                        },
-                    )
-                    logger.info(
-                        "FACEBOOK_STORY_STAGE target_id=%s platform=facebook "
-                        "media_type=%s duration=%s file_size=%s operation=%s "
-                        "event=complete http_status=%s",
-                        getattr(post_platform, "id", None),
-                        story_media.media_type,
-                        duration,
-                        file_size,
-                        operation,
-                        getattr(api, "last_response_status_code", None),
-                    )
-                except Exception as exc:
-                    logger.exception(
-                        "FACEBOOK_STORY_STAGE_FAILURE target_id=%s platform=facebook "
-                        "media_type=%s duration=%s file_size=%s operation=%s "
-                        "exception_class=%s http_status=%s",
-                        getattr(post_platform, "id", None),
-                        story_media.media_type,
-                        duration,
-                        file_size,
-                        operation,
-                        type(exc).__name__,
-                        getattr(exc, "status_code", None)
-                        or getattr(api, "last_response_status_code", None),
-                    )
-                    raise
+                from .facebook_video_story import publish_facebook_video_story
+                return publish_facebook_video_story(
+                    api=api, token=token, page_id=account.platform_account_id,
+                    target=post_platform, media=media[0],
+                )
             elif media[0].media_type != "IMAGE":
                 raise PublishingValidationError(
                     "Facebook Stories require an image or video media file."
@@ -445,16 +317,52 @@ class MetaPublisher(BasePublisher):
                         file_size,
                         operation,
                     )
-                    uploaded = api.post(
-                        f"/{account.platform_account_id}/photos",
-                        access_token=token,
-                        data={"url": self._media_access(story_media).url, "published": "false"},
+                    story_access = self._media_access(story_media)
+                    source_size = story_access.size
+                    needs_optimization = facebook_image_needs_optimization(
+                        story_media, source_size
                     )
-                    photo_id = uploaded.get("id")
-                    if not photo_id:
+                    size_requires_optimization = (
+                        not isinstance(source_size, int)
+                        or isinstance(source_size, bool)
+                        or source_size > settings.FACEBOOK_IMAGE_OPTIMIZATION_MAX_BYTES
+                    )
+                    # Preserve the existing URL path for small Story images.
+                    needs_optimization = needs_optimization and size_requires_optimization
+                    # The shared Feed/Carousel predicate intentionally leaves legacy
+                    # Cloudinary media alone. Stories also need bounded derivatives.
+                    if getattr(story_media, "storage_provider", None) == (
+                        PostMediaStorageProvider.CLOUDINARY
+                    ):
+                        needs_optimization = size_requires_optimization
+                    if needs_optimization:
+                        operation = "image_optimization"
+                        with optimized_facebook_image(story_media) as optimized_image:
+                            operation = "photo_upload"
+                            uploaded = api.upload_page_photo(
+                                account.platform_account_id,
+                                access_token=token,
+                                caption=None,
+                                image_file=optimized_image.file,
+                                file_size=optimized_image.size,
+                                published=False,
+                            )
+                    else:
+                        uploaded = api.post(
+                            f"/{account.platform_account_id}/photos",
+                            access_token=token,
+                            data={"url": story_access.url, "published": "false"},
+                        )
+                    photo_id = uploaded.get("id") if isinstance(uploaded, dict) else None
+                    if (
+                        not isinstance(photo_id, (str, int))
+                        or isinstance(photo_id, bool)
+                        or not str(photo_id).strip()
+                    ):
                         raise ProviderPublishingError(
                             "Facebook did not return a Story photo ID."
                         )
+                    photo_id = str(photo_id).strip()
                     logger.info(
                         "FACEBOOK_STORY_STAGE target_id=%s platform=facebook "
                         "media_type=%s duration=%s file_size=%s operation=%s "
@@ -493,10 +401,11 @@ class MetaPublisher(BasePublisher):
                         getattr(api, "last_response_status_code", None),
                     )
                 except Exception as exc:
-                    logger.exception(
+                    code, subcode, trace = self._facebook_carousel_error_diagnostics(exc)
+                    logger.warning(
                         "FACEBOOK_STORY_STAGE_FAILURE target_id=%s platform=facebook "
                         "media_type=%s duration=%s file_size=%s operation=%s "
-                        "exception_class=%s http_status=%s",
+                        "exception_class=%s http_status=%s meta_code=%s meta_subcode=%s fbtrace_id=%s",
                         getattr(post_platform, "id", None),
                         story_media.media_type,
                         duration,
@@ -505,6 +414,9 @@ class MetaPublisher(BasePublisher):
                         type(exc).__name__,
                         getattr(exc, "status_code", None)
                         or getattr(api, "last_response_status_code", None),
+                        code,
+                        subcode,
+                        trace,
                     )
                     raise
         elif len(media) == 1 and media[0].media_type == "IMAGE":
@@ -1011,6 +923,16 @@ class MetaPublisher(BasePublisher):
                 raise PublishingValidationError("Instagram Reels require exactly one video.")
             if content_type not in {"POST", "REEL", "STORY"}:
                 raise PublishingValidationError("Unsupported Instagram content type.")
+
+            if content_type == "STORY" and item.media_type == "IMAGE":
+                return publish_instagram_image_story(
+                    api=api,
+                    token=token,
+                    account_id=account.platform_account_id,
+                    target=post_platform,
+                    media=item,
+                    original_url=lambda: self._instagram_media_url(item),
+                )
 
             if post_platform.provider_container_id:
                 return self._publish_instagram_container(

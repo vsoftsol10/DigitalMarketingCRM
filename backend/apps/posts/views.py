@@ -11,6 +11,7 @@ from cloudinary.exceptions import Error as CloudinaryError
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from rest_framework import status
@@ -552,9 +553,12 @@ class CalendarEventsAPIView(APIView):
         targets = get_calendar_events(
             user=request.user,
             month=request.query_params.get("month", ""),
+            start_date=request.query_params.get("start_date", ""),
+            end_date=request.query_params.get("end_date", ""),
             search=request.query_params.get("search", "").strip(),
             organization_id=request.query_params.get("organization", ""),
             social_account_id=request.query_params.get("social_account", ""),
+            platform=request.query_params.get("platform", ""),
             content_type=request.query_params.get("content_type", ""),
             status=request.query_params.get("status", ""),
         )
@@ -589,23 +593,26 @@ class CalendarFiltersAPIView(APIView):
             created_by=request.user,
             is_deleted=False,
         ).order_by("name")
+        owned_targets = PostPlatform.objects.filter(
+            post__organization__created_by=request.user,
+            post__organization__is_deleted=False,
+            post__is_deleted=False,
+            is_deleted=False,
+        )
         accounts = (
             SocialAccount.objects.filter(
                 organization__created_by=request.user,
                 organization__is_deleted=False,
-                is_deleted=False,
-                status=SocialAccountStatus.CONNECTED,
-                is_valid=True,
+            )
+            .filter(
+                Q(is_deleted=False, status=SocialAccountStatus.CONNECTED, is_valid=True)
+                | Q(id__in=owned_targets.values("social_account_id"))
             )
             .select_related("organization")
             .order_by("platform", "account_name", "username")
         )
         content_types = (
-            PostPlatform.objects.filter(
-                post__organization__created_by=request.user,
-                post__is_deleted=False,
-                is_deleted=False,
-            )
+            owned_targets
             .exclude(content_type="")
             .values_list("content_type", flat=True)
             .distinct()
@@ -621,8 +628,15 @@ class CalendarFiltersAPIView(APIView):
                     {
                         "value": str(account.id),
                         "label": f"{account.platform.title()} — {account.account_name or account.username or account.platform_account_id}",
+                        "organization_id": account.organization.organization_id,
+                        "platform": account.platform.upper(),
                     }
                     for account in accounts
+                ],
+                "platforms": [
+                    {"value": platform.upper(), "label": platform.title()}
+                    for platform in owned_targets.exclude(platform="").order_by("platform")
+                    .values_list("platform", flat=True).distinct()
                 ],
                 "contentTypes": [
                     {"value": content_type, "label": content_type.title()}
@@ -637,6 +651,8 @@ class CalendarFiltersAPIView(APIView):
                         ("UNRESOLVED", "Unresolved"),
                         ("PUBLISHED", "Published"),
                         ("FAILED", "Failed"),
+                        ("CANCELLED", "Cancelled"),
+                        ("PARTIALLY_PUBLISHED", "Partially published post"),
                     )
                 ],
             },

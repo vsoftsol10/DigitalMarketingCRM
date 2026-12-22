@@ -5,6 +5,7 @@ from cloudinary import uploader as cloudinary_uploader
 from celery import shared_task
 from django.core.cache import cache
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.integrations.instagram.client import InstagramAPIClient
@@ -17,6 +18,7 @@ from apps.activities.services import create_activity_log
 
 from .models import MediaUploadSession, MediaUploadStatus, Post, PostPlatform, PostStatus
 from .publishing.exceptions import MediaProcessingPending
+from .publishing.facebook_video_story import FacebookStoryPending
 from .publishing.registry import get_publisher
 
 logger = logging.getLogger(__name__)
@@ -313,6 +315,9 @@ def publish_post_task(self, post_id, target_id=None):
                         f"{target.published_at.isoformat()}"
                     ),
                 )
+        except FacebookStoryPending:
+            # The Story's durable state schedules its own target-specific recovery.
+            continue
         except MediaProcessingPending as exc:
             logger.info(
                 "Post target media is still processing. target_id=%s",
@@ -504,6 +509,47 @@ def reconcile_ambiguous_instagram_publishes_task():
             _update_post_status(target.post_id)
         finally:
             cache.delete(lock_key)
+
+
+@shared_task
+def recover_facebook_video_stories_task():
+    """Dispatch due Story checks from durable state, including abandoned claims."""
+    now = timezone.now()
+    due = PostPlatform.objects.filter(
+        is_deleted=False, post__is_deleted=False,
+        platform=SocialPlatform.FACEBOOK, content_type="STORY",
+        status=PostStatus.PUBLISHING,
+        provider_state__facebook_video_story__next_attempt_at__lte=now.isoformat(),
+    ).filter(
+        Q(provider_state__facebook_video_story__dispatch_until__isnull=True)
+        | Q(provider_state__facebook_video_story__dispatch_until__lte=now.isoformat())
+    ).values_list("pk", flat=True)[:100]
+    dispatched = 0
+    for target_id in list(due):
+        with transaction.atomic():
+            target = PostPlatform.objects.select_for_update(skip_locked=True).filter(
+                pk=target_id, status=PostStatus.PUBLISHING, is_deleted=False,
+            ).first()
+            if not target:
+                continue
+            provider_state = dict(target.provider_state or {})
+            story = dict(provider_state.get("facebook_video_story") or {})
+            if not story.get("next_attempt_at") or story["next_attempt_at"] > now.isoformat():
+                continue
+            if story.get("dispatch_until") and story["dispatch_until"] > now.isoformat():
+                continue
+            story["dispatch_until"] = (now + timedelta(seconds=60)).isoformat()
+            provider_state["facebook_video_story"] = story
+            target.provider_state = provider_state
+            target.save(update_fields=["provider_state", "updated_at"])
+            post_id = target.post_id
+        try:
+            publish_post_task.delay(str(post_id), str(target_id))
+            dispatched += 1
+        except Exception as exc:
+            logger.warning("Facebook Story recovery dispatch failed target_id=%s error_type=%s",
+                           target_id, type(exc).__name__)
+    return dispatched
 
 
 @shared_task

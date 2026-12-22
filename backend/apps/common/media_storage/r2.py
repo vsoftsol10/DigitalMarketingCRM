@@ -299,24 +299,43 @@ class R2MediaStorage(MediaStorageBackend):
         encoded_key = quote(key, safe="/-_.~")
         return f"{self.configuration.public_url}/{encoded_key}"
 
-    def open_file(self, key: str) -> ObjectReader:
+    def open_file(self, key: str, *, expected_etag=None, offset=0, expected_size=None) -> ObjectReader:
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise ValueError("Object offset must be a nonnegative integer.")
+        conditions = {}
+        if expected_etag:
+            conditions["IfMatch"] = expected_etag
+        if offset:
+            conditions["Range"] = f"bytes={offset}-"
         response = self._bucket_call(
             "read",
             key,
             lambda: self.client.get_object(
                 Bucket=self.configuration.bucket_name,
                 Key=key,
+                **conditions,
             ),
         )
         if response is None:
             raise MediaStorageError("R2 object was not found.")
+        if expected_etag and response.get("ETag") != expected_etag:
+            response["Body"].close()
+            raise MediaStorageError("R2 object identity changed.")
+        if offset and (
+            not isinstance(expected_size, int)
+            or offset >= expected_size
+            or response.get("ContentRange") != f"bytes {offset}-{expected_size - 1}/{expected_size}"
+            or response.get("ContentLength") != expected_size - offset
+        ):
+            response["Body"].close()
+            raise MediaStorageError("R2 object range was invalid.")
         return ObjectReader(
             stream=response["Body"],
             size=int(response.get("ContentLength") or 0),
             content_type=response.get("ContentType"),
         )
 
-    def read_prefix(self, key: str, length: int = 16) -> bytes:
+    def read_prefix(self, key: str, length: int = 16, *, expected_etag=None) -> bytes:
         """Read only the first bytes needed to validate a media signature."""
         self._validate_key(key)
         if not isinstance(length, int) or length < 1 or length > 4096:
@@ -328,6 +347,7 @@ class R2MediaStorage(MediaStorageBackend):
                 Bucket=self.configuration.bucket_name,
                 Key=key,
                 Range=f"bytes=0-{length - 1}",
+                **({"IfMatch": expected_etag} if expected_etag else {}),
             ),
         )
         if response is None:
@@ -337,3 +357,23 @@ class R2MediaStorage(MediaStorageBackend):
             return body.read(length)
         finally:
             body.close()
+
+
+class PinnedR2VideoStorage:
+    """Read one verified object identity throughout video inspection."""
+
+    def __init__(self, storage, etag, size):
+        if not isinstance(etag, str) or not etag.strip() or etag.startswith("W/"):
+            raise MediaStorageError("A strong R2 object validator is required.")
+        self.storage = storage
+        self.etag = etag
+        self.size = size
+
+    def read_prefix(self, key, length=16):
+        return self.storage.read_prefix(key, length, expected_etag=self.etag)
+
+    def open_file(self, key):
+        return self.storage.open_file(key, expected_etag=self.etag)
+
+    def create_download_url(self, key, *, expires_in):
+        return self.storage.create_download_url(key, expires_in=expires_in)

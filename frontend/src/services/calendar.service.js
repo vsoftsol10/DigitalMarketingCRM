@@ -8,9 +8,11 @@ function normalizeCalendarEvent(event) {
   return {
     id: event.id,
 
-    targetId: event.target_id || event.targetId || event.id,
+    isPostDraft: event.is_post_draft === true,
 
-    target_id: event.target_id || event.targetId || event.id,
+    targetId: event.is_post_draft ? null : event.target_id || event.targetId || event.id,
+
+    target_id: event.is_post_draft ? null : event.target_id || event.targetId || event.id,
 
     postId: event.post_id || event.postId || null,
 
@@ -64,6 +66,8 @@ function normalizeCalendarEvent(event) {
     status:
       event.status || null,
 
+    postStatus: event.post_status || null,
+
     color:
       event.color || null,
 
@@ -108,7 +112,7 @@ const calendarService = {
       || typeof event.id !== "string"
       || !event.id.trim()
       || typeof event.platform !== "string"
-      || !event.platform.trim()
+      || (!event.platform.trim() && !(event.is_post_draft === true && event.status === "DRAFT"))
     ));
 
     if (hasMalformedEvent) {

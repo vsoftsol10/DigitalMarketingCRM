@@ -9,7 +9,7 @@ import {
   TextField,
 } from "@mui/material";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import dayjs from "dayjs";
 
@@ -67,18 +67,21 @@ function getInitialValues(event) {
 export default function CalendarScheduleDialog({
   open,
   event,
+  ...props
+}) {
+  if (!open || !event) return null;
+  return <ScheduleDialogForm key={event.targetId || event.id} open={open} event={event} {...props} />;
+}
+
+function ScheduleDialogForm({
+  open,
+  event,
   loading = false,
   loadingAction = null,
   onClose,
   onConfirm,
 }) {
   const [values, setValues] = useState(() => getInitialValues(event));
-
-  useEffect(() => {
-    if (open) {
-      setValues(getInitialValues(event));
-    }
-  }, [event, open]);
 
   const isReschedule = event?.status?.toUpperCase() === "SCHEDULED";
 

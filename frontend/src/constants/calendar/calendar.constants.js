@@ -73,6 +73,7 @@ export const CALENDAR_VIEW = {
 export const DEFAULT_CALENDAR_FILTERS = {
   organization: "",
   socialAccount: "",
+  platform: "",
   contentType: "",
   status: "",
 };

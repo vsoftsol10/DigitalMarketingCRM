@@ -116,6 +116,7 @@ import {
 } from "react";
 
 import calendarService from "../../services/calendar.service";
+import { getCalendarGridRange } from "../../utils/calendarDateRange";
 
 function useDebouncedValue(value, delay = 600) {
   const [debouncedValue, setDebouncedValue] = useState(value);
@@ -177,6 +178,7 @@ export default function useCalendar({
     useState({
       organizations: [],
       socialAccounts: [],
+      platforms: [],
       contentTypes: [],
       statuses: [],
     });
@@ -227,11 +229,14 @@ export default function useCalendar({
     background = false,
     coalesce = false,
   } = {}) => {
+    const range = currentDate ? getCalendarGridRange(currentDate) : null;
     const params = {
-      month: currentDate?.format("YYYY-MM"),
+      start_date: range?.start.format("YYYY-MM-DD"),
+      end_date: range?.end.format("YYYY-MM-DD"),
       search: debouncedSearch || undefined,
       organization: filters.organization || undefined,
       social_account: filters.socialAccount || undefined,
+      platform: filters.platform || undefined,
       content_type: filters.contentType || undefined,
       status: filters.status || undefined,
     };
@@ -313,6 +318,7 @@ export default function useCalendar({
     currentDate,
     filters.organization,
     filters.socialAccount,
+    filters.platform,
     filters.contentType,
     filters.status,
     debouncedSearch,
@@ -335,6 +341,7 @@ export default function useCalendar({
           || typeof data !== "object"
           || !Array.isArray(data.organizations)
           || !Array.isArray(data.social_accounts)
+          || !Array.isArray(data.platforms)
           || !Array.isArray(data.contentTypes)
           || !Array.isArray(data.statuses)
         ) {
@@ -344,6 +351,7 @@ export default function useCalendar({
         setFilterOptions({
           organizations: data.organizations,
           socialAccounts: data.social_accounts,
+          platforms: data.platforms,
           contentTypes: data.contentTypes,
           statuses: data.statuses,
         });
@@ -365,7 +373,11 @@ export default function useCalendar({
   // ==========================================
 
   useEffect(() => {
-    fetchFilterOptions();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) fetchFilterOptions();
+    });
+    return () => { active = false; };
   }, [fetchFilterOptions]);
 
   // ==========================================
@@ -373,8 +385,12 @@ export default function useCalendar({
   // ==========================================
 
   useEffect(() => {
-    fetchEvents();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) fetchEvents();
+    });
     return () => {
+      active = false;
       const activeRequest = eventRequestRef.current;
       activeRequest.controller?.abort();
       eventRequestRef.current = {
@@ -460,12 +476,19 @@ export default function useCalendar({
       return;
     }
 
+    const range = currentDate ? getCalendarGridRange(currentDate) : null;
     const matchesCurrentView = (
-      (!currentDate || updatedEvent.date?.slice(0, 7) === currentDate.format("YYYY-MM"))
+      (!range || (updatedEvent.date >= range.start.format("YYYY-MM-DD")
+        && updatedEvent.date <= range.end.format("YYYY-MM-DD")))
       && (!filters.organization || updatedEvent.organizationId === filters.organization)
       && (!filters.socialAccount || updatedEvent.socialAccountId === filters.socialAccount)
+      && (!filters.platform || updatedEvent.platform?.toUpperCase() === filters.platform.toUpperCase())
       && (!filters.contentType || updatedEvent.contentType?.toUpperCase() === filters.contentType.toUpperCase())
-      && (!filters.status || updatedEvent.status?.toUpperCase() === filters.status.toUpperCase())
+      && (!filters.status || (
+        filters.status.toUpperCase() === "PARTIALLY_PUBLISHED"
+          ? updatedEvent.postStatus === "PARTIALLY_PUBLISHED"
+          : updatedEvent.status?.toUpperCase() === filters.status.toUpperCase()
+      ))
     );
 
     setEvents((currentEvents) => {
@@ -486,6 +509,7 @@ export default function useCalendar({
     currentDate,
     filters.contentType,
     filters.organization,
+    filters.platform,
     filters.socialAccount,
     filters.status,
   ]);

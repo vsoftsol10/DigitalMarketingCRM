@@ -345,6 +345,11 @@ const STATUS_CONFIG = {
     dot: "error.main",
   },
 
+  CANCELLED: {
+    label: "Cancelled",
+    dot: "text.secondary",
+  },
+
   DEFAULT: {
     label: "Unknown",
     dot: "text.disabled",

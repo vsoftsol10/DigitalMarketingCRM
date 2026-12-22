@@ -455,6 +455,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.common.tasks.recover_stale_r2_video_inspections_task",
         "schedule": 60.0,
     },
+    "recover-facebook-video-stories": {
+        "task": "apps.posts.tasks.recover_facebook_video_stories_task",
+        "schedule": 60.0,
+    },
     "reconcile-ambiguous-instagram-publishes": {
         "task": "apps.posts.tasks.reconcile_ambiguous_instagram_publishes_task",
         "schedule": 300.0,
@@ -603,6 +607,12 @@ META_HTTP_TIMEOUT_SECONDS = config(
     default=30,
     cast=int,
 )
+
+# Previous Fernet keys remain available while pending Story uploads are rotated.
+META_STORY_PREVIOUS_ENCRYPTION_KEYS = [
+    key.strip() for key in config("META_STORY_PREVIOUS_ENCRYPTION_KEYS", default="").split(",")
+    if key.strip()
+]
 
 # ============================================================
 # META TOKEN LIFECYCLE

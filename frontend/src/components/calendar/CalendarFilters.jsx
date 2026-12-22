@@ -13,6 +13,7 @@ import { TYPOGRAPHY } from "../../theme/typography";
 
 import CalendarFilterField from "./CalendarFilterField";
 import { calendarGlassSurfaceSx } from "./calendarGlassSx";
+import { getCalendarAccountOptions } from "../../utils/calendarFilters";
 
 export default function CalendarFilters({
   open,
@@ -23,6 +24,7 @@ export default function CalendarFilters({
   onClear,
   organizations = [],
   socialAccounts = [],
+  platforms = [],
   contentTypes = [],
   statuses = [],
 }) {
@@ -238,13 +240,21 @@ export default function CalendarFilters({
           {/* Connected Account */}
 
           <CalendarFilterField
-            label="Connected Account"
+            label="Social account"
             value={filters.socialAccount}
-            options={socialAccounts}
-            placeholder="All connected accounts"
+            options={getCalendarAccountOptions(socialAccounts, filters)}
+            placeholder="All social accounts"
             onChange={(value) =>
               onFilterChange("socialAccount", value)
             }
+          />
+
+          <CalendarFilterField
+            label="Platform"
+            value={filters.platform}
+            options={platforms}
+            placeholder="All platforms"
+            onChange={(value) => onFilterChange("platform", value)}
           />
 
           {/* Content Type */}

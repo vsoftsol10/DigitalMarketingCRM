@@ -560,7 +560,7 @@ class FacebookStoryPublisherTests(SimpleTestCase):
     @patch("apps.posts.publishing.meta.MetaCredentialService.get_access_token")
     @patch("apps.posts.publishing.meta.MetaAPIClient")
     @patch.object(MetaPublisher, "_media")
-    def test_video_story_upload_uses_underlying_stream(self, media, client_class, get_token):
+    def test_video_story_routes_to_dedicated_recovery(self, media, client_class, get_token):
         underlying_stream = Mock()
         media_access = SimpleNamespace(
             url="https://media.example/video.mp4",
@@ -593,14 +593,15 @@ class FacebookStoryPublisherTests(SimpleTestCase):
             {"id": "story-1"},
         ]
 
-        result = MetaPublisher().publish_facebook(post_platform=target)
-
+        with patch("apps.posts.publishing.facebook_video_story.publish_facebook_video_story",
+                   return_value={"external_post_id": "story-1"}) as publish_story:
+            result = MetaPublisher().publish_facebook(post_platform=target)
         self.assertEqual(result["external_post_id"], "story-1")
-        upload_call = client_class.return_value.upload_reel_video.call_args
-        self.assertIs(upload_call.kwargs["video_file"], underlying_stream)
-        self.assertEqual(upload_call.kwargs["file_size"], 14)
-        media_access.open.assert_called_once_with("rb")
-        media_access.close.assert_called_once_with()
+        publish_story.assert_called_once_with(
+            api=client_class.return_value, token="token", page_id="page-1",
+            target=target, media=story_media,
+        )
+        client_class.return_value.upload_reel_video.assert_not_called()
 
 
 class DirectMediaUploadTests(TestCase):

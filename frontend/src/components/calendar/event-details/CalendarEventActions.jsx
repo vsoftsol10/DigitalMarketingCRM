@@ -46,7 +46,7 @@ export default function CalendarEventActions({
   loading = false,
   loadingAction = null,
 }) {
-  if (!event) {
+  if (!event || event.isPostDraft) {
     return null;
   }
 
@@ -164,9 +164,9 @@ export default function CalendarEventActions({
             action group so it can't be mis-tapped */}
 
         {canDelete && (
-          <Tooltip title="Delete post">
+          <Tooltip title="Delete destination">
             <IconButton
-              aria-label="Delete post"
+              aria-label="Delete destination"
               onClick={() => handleAction(onDelete)}
               disabled={loading}
               sx={{

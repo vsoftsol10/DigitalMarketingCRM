@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from rest_framework import serializers
 
-from .selectors import get_calendar_event_local_datetime, get_calendar_event_status
+from .selectors import CalendarDraft, get_calendar_event_local_datetime, get_calendar_event_status
 
 from .models import (
     MediaUploadSession,
@@ -366,6 +366,7 @@ class CalendarEventSerializer(serializers.Serializer):
 
         return {
             "id": str(target.id),
+            "is_post_draft": isinstance(target, CalendarDraft),
             "post_id": str(post.id),
             "organization": {
                 "id": post.organization.organization_id,
@@ -382,9 +383,12 @@ class CalendarEventSerializer(serializers.Serializer):
             "platform": target.platform.upper(),
             "content_type": target.content_type,
             "status": get_calendar_event_status(target),
+            "post_status": post.status,
             "caption": caption,
             "timezone": timezone_name,
-            "error_message": target.error_message or post.error_message,
+            "error_message": target.error_message or (
+                post.error_message if get_calendar_event_status(target) == "FAILED" else ""
+            ),
             "created_at": post.created_at.isoformat(),
             "updated_at": target.updated_at.isoformat(),
             "media": [

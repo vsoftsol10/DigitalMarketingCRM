@@ -37,3 +37,11 @@ class MetaAPIError(MetaIntegrationError):
         self.status_code = status_code
         self.error_payload = error_payload or {}
         self.code = code
+
+
+class MetaStoryTransferError(MetaAPIError):
+    """A transport failure with a sanitized, non-provider reason."""
+
+    def __init__(self, reason):
+        super().__init__("Facebook Story video transfer failed.")
+        self.reason = reason

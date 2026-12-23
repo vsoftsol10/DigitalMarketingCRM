@@ -178,10 +178,10 @@ export default function HeaderNotificationCenter() {
         slotProps={{
           paper: {
             sx: {
-              width: "min(360px, calc(100vw - 24px))",
+              width: { xs: "min(340px, calc(100vw - 32px))", sm: "min(360px, calc(100vw - 24px))" },
               minWidth: 0,
-              maxWidth: "min(360px, calc(100vw - 24px))",
-              maxHeight: "min(560px, calc(100vh - 96px))",
+              maxWidth: { xs: "min(340px, calc(100vw - 32px))", sm: "min(360px, calc(100vw - 24px))" },
+              maxHeight: { xs: "calc(100vh - 120px)", sm: "min(560px, calc(100vh - 96px))" },
               boxSizing: "border-box",
               mt: 1,
               border: "1px solid #E2E8F0",
@@ -197,11 +197,11 @@ export default function HeaderNotificationCenter() {
       >
         <Box
           sx={{
-            minHeight: 74,
+            minHeight: { xs: 66, sm: 74 },
             boxSizing: "border-box",
             flexShrink: 0,
-            px: { xs: 1.75, sm: 2.25 },
-            py: 1.5,
+            px: { xs: 1.5, sm: 2.25 },
+            py: { xs: 1, sm: 1.5 },
             borderBottom: "1px solid #E5E7EB",
             background: "#FFFFFF",
             display: "flex",
@@ -212,7 +212,7 @@ export default function HeaderNotificationCenter() {
           }}
         >
           <Box sx={{ minWidth: 0 }}>
-            <Typography sx={{ fontSize: 16, fontWeight: 700, color: "#172554" }}>
+            <Typography sx={{ fontSize: { xs: 15, sm: 16 }, fontWeight: 700, color: "#172554" }}>
               Notifications
             </Typography>
             <Typography
@@ -391,7 +391,7 @@ export default function HeaderNotificationCenter() {
                 gap: 1,
                 width: "100%",
                 px: 1.5,
-                py: 1.25,
+                py: { xs: 1, sm: 1.25 },
                 border: 0,
                 borderBottom: "1px solid #E5E7EB",
                 textAlign: "left",
@@ -409,13 +409,13 @@ export default function HeaderNotificationCenter() {
             >
               <NotificationIcon type={notification.type} compact />
               <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Typography sx={{ fontSize: 14, lineHeight: 1.35, fontWeight: notification.is_read ? 500 : 600, color: "#172554", overflowWrap: "anywhere" }}>
+                <Typography sx={{ fontSize: { xs: 13.5, sm: 14 }, lineHeight: { xs: 1.3, sm: 1.35 }, fontWeight: notification.is_read ? 500 : 600, color: "#172554", overflowWrap: "anywhere" }}>
                   {notification.title}
                 </Typography>
-                <Typography sx={{ mt: 0.3, fontSize: 12.5, lineHeight: 1.4, color: "#64748B", overflowWrap: "anywhere" }}>
+                <Typography sx={{ mt: { xs: 0.2, sm: 0.3 }, fontSize: { xs: 12, sm: 12.5 }, lineHeight: { xs: 1.35, sm: 1.4 }, color: "#64748B", overflowWrap: "anywhere" }}>
                   {notification.organization_name}
                 </Typography>
-                <Typography sx={{ mt: 0.3, fontSize: 12.5, color: "#475569", lineHeight: 1.45, overflowWrap: "anywhere" }}>
+                <Typography sx={{ mt: { xs: 0.2, sm: 0.3 }, fontSize: { xs: 12, sm: 12.5 }, color: "#475569", lineHeight: { xs: 1.35, sm: 1.45 }, overflowWrap: "anywhere" }}>
                   {notification.post_title || notification.message}
                 </Typography>
               </Box>

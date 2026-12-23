@@ -10,9 +10,9 @@ const ITEMS = [
 
 export default function InsightsStats({ metrics = {}, loading = false, selected = false }) {
   return (
-    <Grid container spacing={1.75} sx={{ width: "100%", minWidth: 0 }}>
+    <Grid container spacing={{ xs: 1.5, sm: 1.75 }} sx={{ width: "100%", minWidth: 0 }}>
       {ITEMS.map((item) => (
-        <Grid key={item.key} size={{ xs: 12, sm: 6, lg: 3 }}>
+        <Grid key={item.key} sx={{ minWidth: 0 }} size={{ xs: 6, sm: 6, lg: 3 }}>
           <InsightStatCard
             metricKey={item.key}
             title={item.title}

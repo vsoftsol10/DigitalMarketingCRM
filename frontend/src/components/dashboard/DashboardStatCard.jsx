@@ -61,19 +61,19 @@ export default function DashboardStatCard({
         sx={{
           position: "relative",
           zIndex: 2,
-          p: { xs: 2.25, md: 2.5 },
+          p: { xs: 1.5, sm: 2.25, md: 2.5 },
 
           "&:last-child": {
-            pb: 2.5,
+            pb: { xs: 1.5, sm: 2.5 },
           },
         }}
       >
-        <Box sx={{ display: dashboardVariant ? "flex" : "block", alignItems: dashboardVariant ? "center" : undefined, mb: dashboardVariant ? { xs: 2, sm: 3.5 } : 0, ...(dashboardVariant ? { minWidth: 0 } : {}) }}>
+        <Box sx={{ display: dashboardVariant ? "flex" : "block", alignItems: dashboardVariant ? "center" : undefined, mb: dashboardVariant ? { xs: 1.25, sm: 3.5 } : 0, ...(dashboardVariant ? { minWidth: 0 } : {}) }}>
         {/* Icon */}
         <Box
           sx={{
-          width: dashboardVariant ? 34 : 62,
-          height: dashboardVariant ? 34 : 62,
+          width: dashboardVariant ? { xs: 30, sm: 34 } : 62,
+          height: dashboardVariant ? { xs: 30, sm: 34 } : 62,
           ...(dashboardVariant ? { flexShrink: 0 } : {}),
           borderRadius: dashboardVariant ? "10px" : "50%",
           bgcolor: dashboardVariant ? "transparent" : palette.iconSurface,
@@ -90,23 +90,23 @@ export default function DashboardStatCard({
           <Icon
             sx={{
               color: dashboardVariant ? "#71809A" : palette.accent,
-              fontSize: dashboardVariant ? 21 : 27,
+              fontSize: dashboardVariant ? { xs: 19, sm: 21 } : 27,
               filter: dashboardVariant ? "none" : "drop-shadow(0 1px 1px rgba(39,54,94,.14))",
             }}
           />
         </Box>
-        {dashboardVariant && <Typography sx={{ ml: 1, minWidth: 0, flex: 1, fontSize: 14, fontWeight: 500, color: "#64748B", lineHeight: 1.35, overflowWrap: "anywhere" }}>{label}</Typography>}
+        {dashboardVariant && <Typography sx={{ ml: { xs: 0.75, sm: 1 }, minWidth: 0, flex: 1, fontSize: { xs: 12.5, sm: 14 }, fontWeight: 500, color: "#64748B", lineHeight: { xs: 1.25, sm: 1.35 }, overflowWrap: "anywhere" }}>{label}</Typography>}
         </Box>
 
         {/* Value */}
 
         <Typography
           sx={{
-            fontSize: dashboardVariant ? { xs: 28, sm: 34 } : 32,
+            fontSize: dashboardVariant ? { xs: 25, sm: 34 } : 32,
             fontWeight: 700,
             color: "#0F172A",
             lineHeight: 1,
-            ...(dashboardVariant ? { overflowWrap: { xs: "anywhere", sm: "normal" } } : {}),
+            ...(dashboardVariant ? { minWidth: { xs: 0 }, overflowWrap: { xs: "anywhere", sm: "normal" } } : {}),
           }}
         >
           {loading ? <Skeleton width={96} height={34} sx={{ bgcolor: "rgba(81,100,150,0.12)" }} /> : value}
@@ -127,7 +127,7 @@ export default function DashboardStatCard({
           {label}
         </Typography>}
 
-        {supporting && <Box sx={{ mt: 0.5 }}>{supporting}</Box>}
+        {supporting && <Box sx={{ mt: 0.5, minWidth: { xs: 0 }, overflowWrap: { xs: "anywhere" } }}>{supporting}</Box>}
       </CardContent>
     </Card>
   );
